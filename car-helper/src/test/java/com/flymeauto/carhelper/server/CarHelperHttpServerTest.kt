@@ -56,7 +56,7 @@ class CarHelperHttpServerTest {
             }
             override fun grantPermission(packageName: String, permission: String) =
                 PermissionGrantOutcome(true, packageName, permission, true, "adb_shell", "ok")
-            override fun installApkFile(stagedApkFile: File): PrivilegedOpResult {
+            override fun installApkFile(stagedApkFile: File, checkAuthStillValid: () -> Boolean): PrivilegedOpResult {
                 installCount.incrementAndGet()
                 assertTrue(stagedApkFile.exists())
                 return PrivilegedOpResult(true, "adb_shell", 0, "Success")
@@ -129,11 +129,18 @@ class CarHelperHttpServerTest {
 
             // 7. /install rejects SHA-256 mismatch without calling pm install
             val apkBytes = ByteArray(12_345) { (it % 251).toByte() }
+            val legacy = httpRequest("POST", "$base/api/v1/install", token = token, body = apkBytes,
+                extraHeaders = mapOf("X-Apk-Sha256" to sha256(apkBytes)))
+            assertEquals(426, legacy.first)
+            assertFalse(JSONObject(legacy.second).getBoolean("ok"))
+            assertTrue(JSONObject(legacy.second).getString("error").contains("1.7.1"))
+            assertEquals(0, installCount.get())
+
             val badInstall = httpRequest(
                 "POST",
                 "$base/api/v1/install",
                 token = token,
-                extraHeaders = mapOf("X-Apk-Sha256" to "f".repeat(64), "X-Apk-Filename" to "bad.apk"),
+                extraHeaders = mapOf("X-Async-Install" to "1", "X-Apk-Sha256" to "f".repeat(64), "X-Apk-Filename" to "bad.apk"),
                 body = apkBytes
             )
             assertEquals(400, badInstall.first)
@@ -146,6 +153,7 @@ class CarHelperHttpServerTest {
                 token = token,
                 extraHeaders = mapOf(
                     "X-Apk-Sha256" to sha256(apkBytes),
+                    "X-Async-Install" to "1",
                     "X-Apk-Filename" to "good.apk",
                     "X-Grant-All-Permissions" to "false"
                 ),

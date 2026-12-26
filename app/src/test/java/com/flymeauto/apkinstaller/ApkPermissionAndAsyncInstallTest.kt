@@ -115,6 +115,7 @@ class ApkPermissionAndAsyncInstallTest {
             ),
             specialAdbPermissions = listOf("android.permission.READ_LOGS"),
             requestsBatteryWhitelist = true,
+            declaredServices = mapOf("com.demo.cam/com.demo.cam.AccSvc" to ApkPermissionInspector.PERM_BIND_ACCESSIBILITY_SERVICE),
             accessibilityServices = listOf("com.demo.cam/com.demo.cam.AccSvc"),
             manualRequiredComponents = listOf(ManualRequiredComponent("com.demo.cam/com.demo.cam.Admin", "DEVICE_ADMIN", "设备管理员"))
         )
@@ -193,8 +194,12 @@ class ApkPermissionAndAsyncInstallTest {
                 cmd.startsWith("sha256sum ") -> ShellResult(0, "a".repeat(64) + "  base.apk")
                 cmd == "am get-current-user" -> ShellResult(0, "0")
                 cmd == "getprop ro.build.version.sdk" -> ShellResult(0, "30")
+                cmd.startsWith("cmd package query-services") -> ShellResult(0,
+                    "ServiceInfo:\n  packageName=com.demo.cam\n  name=com.demo.cam.AccSvc\n  permission=android.permission.BIND_ACCESSIBILITY_SERVICE")
                 cmd.startsWith("dumpsys package ") ->
-                    ShellResult(0, "User 0: installed=true\n  runtime permissions:\n" + grantedPerms.joinToString("\n") { "    $it: granted=true" })
+                    ShellResult(0, "Packages:\n  Package [com.demo.cam] (abc):\n    versionCode=374 minSdk=24\n" +
+                        "    requested permissions:\n      android.permission.READ_LOGS\n      android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS\n" +
+                        "    User 0: installed=true\n      runtime permissions:\n" + grantedPerms.joinToString("\n") { "        $it: granted=true" })
                 cmd.startsWith("pm grant ") -> {
                     val perm = cmd.trim().split(Regex("""\s+"""))[5]
                     grantedPerms.add(perm)
@@ -238,6 +243,7 @@ class ApkPermissionAndAsyncInstallTest {
         val apkBytes = ByteArray(8_192) { (it % 233).toByte() }
         val expectedSha = sha256(apkBytes)
         val pollCount = AtomicInteger(0)
+        val events = mutableListOf<String>()
         var capturedGrantAllHeader = ""
 
         ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { ss ->
@@ -270,7 +276,15 @@ class ApkPermissionAndAsyncInstallTest {
                         }
 
                         val (code, json) = when {
+                            path == "/api/v1/health" -> 200 to JSONObject()
+                                .put("serverIdentity", CarHelperPairing.computeServerIdentity("test-car"))
+                            path == "/api/v1/status" -> {
+                                events.add("status")
+                                200 to JSONObject().put("androidId", "test-car")
+                                    .put("capabilities", JSONObject().put("asyncInstall", true).put("grantAllPermissions", true))
+                            }
                             method == "POST" && path == "/api/v1/install" -> {
+                                events.add("install:" + headers["x-async-install"])
                                 capturedGrantAllHeader = headers["x-grant-all-permissions"].orEmpty()
                                 202 to JSONObject()
                                     .put("ok", true)
@@ -335,7 +349,7 @@ class ApkPermissionAndAsyncInstallTest {
                     log = {},
                     carHelperClient = client
                 )
-                val pairing = CarHelperPairing("127.0.0.1", port, token, "dev_1", 1000L)
+                val pairing = CarHelperPairing("127.0.0.1", port, token, "dev_1", 1000L, "test-car")
                 val res = engine.execute(
                     InstallConfig(
                         mode = ConnectionMode.CAR_HELPER,
@@ -354,6 +368,7 @@ class ApkPermissionAndAsyncInstallTest {
                     )
                 )
 
+                assertEquals(listOf("status", "install:1"), events)
                 assertEquals("true", capturedGrantAllHeader)
                 assertEquals(InstallOutcome.SUCCESS, res.outcome)
                 assertTrue(res.installInvoked)
@@ -443,7 +458,7 @@ class ApkPermissionAndAsyncInstallTest {
             }
             try {
                 val client = CarHelperClient()
-                val pairing = CarHelperPairing("127.0.0.1", port, "a".repeat(64), "dev_redir", 1000L)
+                val pairing = CarHelperPairing("127.0.0.1", port, "a".repeat(64), "dev_redir", 1000L, "test-car")
                 try {
                     client.status("127.0.0.1", port, pairing)
                     fail("302 重定向必须被拒绝")

@@ -17,6 +17,18 @@ class AdbKeysUpdaterTest {
     @get:Rule
     val tmp = TemporaryFolder()
 
+    @Test fun reportsBackupAfterPostReplacementPermissionFailure() {
+        val target = tmp.newFile("adb_keys")
+        target.writeText("original\n")
+        val key = generateValidPubKeyLine()
+        val result = AdbKeysUpdater.updateAtomically(target, key, 1700000000L,
+            applyPermissions = { if (it == target) throw IOException("restorecon failed") })
+        assertFalse(result.succeeded)
+        assertTrue(result.message.contains("原文件已替换，已留备份可恢复"))
+        assertTrue(target.readText().contains(key))
+        assertEquals("original\n", File(result.backupPath!!).readText())
+    }
+
     private fun generateValidPubKeyLine(): String {
         val kpg = KeyPairGenerator.getInstance("RSA")
         kpg.initialize(2048)

@@ -101,8 +101,8 @@ sealed class ReserveUploadResult {
  * - S22 / T01: 严格同一锁保 FIFO、动态更新排位，并对作业输出与历史总字节施加上限。
  */
 class InstallJobManager(
-    private val installRunner: (stagedFile: File) -> PrivilegedOpResult,
-    private val permissionGranter: (manifest: ApkManifestInfo) -> PermissionGrantReport,
+    private val installRunner: (stagedFile: File, checkAuthStillValid: () -> Boolean) -> PrivilegedOpResult,
+    private val permissionGranter: (manifest: ApkManifestInfo, checkAuthStillValid: () -> Boolean) -> PermissionGrantReport,
     private val manifestParser: (apkFile: File) -> ApkManifestInfo? = { BinaryManifestParser.parseApkFile(it) },
     private val isAuthValid: (pairingId: String, authEpoch: Long) -> Boolean = { _, _ -> true },
     private val maxHistorySize: Int = DEFAULT_MAX_HISTORY,
@@ -121,7 +121,8 @@ class InstallJobManager(
     )
 
     @Volatile private var unresolvedInstall = false
-    @Volatile private var closed = false
+    private var closed = false
+    private var closing = false
     private val lock = Any()
     private val jobs = LinkedHashMap<String, InstallJobSnapshot>()
     private val pendingOrder = ArrayDeque<String>()
@@ -141,7 +142,7 @@ class InstallJobManager(
     fun isUnresolvedBlocked(): Boolean = unresolvedInstall
 
     fun canAcceptNewJob(): Boolean = synchronized(lock) {
-        !closed && !unresolvedInstall && (pendingOrder.size + activeReservations.size) < maxPendingJobs
+        !closed && !closing && !unresolvedInstall && (pendingOrder.size + activeReservations.size) < maxPendingJobs
     }
 
     /**
@@ -161,7 +162,7 @@ class InstallJobManager(
         samePartitionChecker: (File, File) -> Boolean = ::isSameFileStore
     ): ReserveUploadResult {
         synchronized(lock) {
-            if (closed) {
+            if (closed || closing) {
                 return ReserveUploadResult.Rejected(503, "安装队列服务已关闭")
             }
             if (!isAuthValid(pairingId, authEpoch)) {
@@ -273,6 +274,9 @@ class InstallJobManager(
         synchronized(lock) {
             val hadReservation = reservationId != null && activeReservations.remove(reservationId) != null
 
+            if (closed || closing || (reservationId != null && !hadReservation)) {
+                return EnqueueJobResult.Rejected(503, "安装队列已停止或上传预占已失效", deleteAndVerify(stagedFile))
+            }
             if (!isAuthValid(pairingId, authEpoch)) {
                 val cleaned = deleteAndVerify(stagedFile)
                 return EnqueueJobResult.Rejected(401, "配对凭证已撤销，已拒绝入队并清理临时文件", cleanedUp = cleaned)
@@ -292,10 +296,6 @@ class InstallJobManager(
                 }
             }
 
-            if (closed) {
-                val cleaned = deleteAndVerify(stagedFile)
-                return EnqueueJobResult.Rejected(503, "安装队列服务已关闭", cleanedUp = cleaned)
-            }
             if (unresolvedInstall) {
                 val cleaned = deleteAndVerify(stagedFile)
                 return EnqueueJobResult.Rejected(503, "上一安装尚未确认结束，请核实后重启助手", cleanedUp = cleaned)
@@ -380,11 +380,22 @@ class InstallJobManager(
     fun getJob(jobId: String): InstallJobSnapshot? = synchronized(lock) { jobs[jobId] }
 
     /**
-     * S12 / S20: 终结所有尚未启动的排队任务，真实删除并核实其 staging 文件，并保留终态回执。
+     * 重启只恢复接收新任务，保留历史和未确认安装阻断状态。
      */
-    fun cancelQueuedJobs(reason: String, onlyIfAuthRevoked: Boolean = false): Int {
+    fun resumeAccepting() = synchronized(lock) {
+        check(!closed)
+        closing = false
+    }
+
+    fun stopAccepting() = cancelQueuedJobs("服务停止，未启动的排队安装任务已取消", stopping = true)
+
+    fun cancelQueuedJobs(reason: String, onlyIfAuthRevoked: Boolean = false, stopping: Boolean = false): Int {
         val toCancel = mutableListOf<QueuedMeta>()
         synchronized(lock) {
+            if (stopping) {
+                closing = true
+                activeReservations.clear()
+            }
             val iter = pendingOrder.iterator()
             while (iter.hasNext()) {
                 val id = iter.next()
@@ -395,6 +406,9 @@ class InstallJobManager(
                         iter.remove()
                         queuedMetas.remove(id)
                         activeJobBytes.remove(id)
+                        jobs[id] = snap.copy(status = InstallJobStatus.FAILED, queuedPosition = 0,
+                            message = boundText(reason, MAX_MESSAGE_CHARS), error = boundText(reason, MAX_MESSAGE_CHARS),
+                            cleanedUp = false, updatedAtMs = clockMs(), finishedAtMs = clockMs())
                         toCancel.add(meta)
                     }
                 }
@@ -402,22 +416,9 @@ class InstallJobManager(
             refreshQueuePositionsLocked()
         }
         if (toCancel.isEmpty()) return 0
-        val now = clockMs()
-        val safeReason = boundText(reason, MAX_MESSAGE_CHARS)
         for (meta in toCancel) {
             val cleaned = deleteAndVerify(meta.stagedFile)
-            log("[安装队列] 已终止未启动排队任务 ${meta.jobId} (cleaned=$cleaned): $safeReason")
-            updateJob(meta.jobId) { cur ->
-                if (cur.status.isTerminal()) cur else cur.copy(
-                    status = InstallJobStatus.FAILED,
-                    queuedPosition = 0,
-                    message = safeReason,
-                    error = safeReason,
-                    cleanedUp = cleaned,
-                    updatedAtMs = now,
-                    finishedAtMs = now
-                )
-            }
+            updateJob(meta.jobId) { it.copy(cleanedUp = cleaned) }
         }
         synchronized(lock) {
             trimHistoryLocked()
@@ -433,28 +434,20 @@ class InstallJobManager(
         pairingId: String,
         authEpoch: Long
     ) {
+        // Cancellation and the worker compete for exclusive ownership of the staging file.
+        synchronized(lock) {
+            val meta = queuedMetas[jobId] ?: return
+            val cur = jobs[jobId] ?: return
+            if (closing || closed || cur.status != InstallJobStatus.QUEUED ||
+                meta.stagedFile != stagedFile || meta.pairingId != pairingId || meta.authEpoch != authEpoch ||
+                !pendingOrder.remove(jobId)) return
+            queuedMetas.remove(jobId)
+            jobs[jobId] = cur.copy(status = InstallJobStatus.INSTALLING, queuedPosition = 0)
+            refreshQueuePositionsLocked()
+        }
+        val checkAuthStillValid = { isAuthValid(pairingId, authEpoch) }
         var knownTmpCleaned: Boolean? = true
         try {
-            val shouldSkip = synchronized(lock) {
-                val cur = jobs[jobId]
-                if (cur == null || cur.status.isTerminal()) {
-                    pendingOrder.remove(jobId)
-                    queuedMetas.remove(jobId)
-                    activeJobBytes.remove(jobId)
-                    refreshQueuePositionsLocked()
-                    true
-                } else {
-                    pendingOrder.remove(jobId)
-                    queuedMetas.remove(jobId)
-                    refreshQueuePositionsLocked()
-                    false
-                }
-            }
-            if (shouldSkip) {
-                deleteAndVerify(stagedFile)
-                return
-            }
-
             // S20: 队列开始派发安装前复核撤销代次
             if (!isAuthValid(pairingId, authEpoch)) {
                 val cleaned = deleteAndVerify(stagedFile)
@@ -506,7 +499,7 @@ class InstallJobManager(
 
             log("[安装队列] $jobId 开始执行 pm install --user 0 -r -t -g ...")
             knownTmpCleaned = null // 进入 installRunner 后在返回前 tmp 状态未知
-            val installRes = installRunner(stagedFile)
+            val installRes = installRunner(stagedFile, checkAuthStillValid)
             unresolvedInstall = installRes.mayStillBeRunning
             knownTmpCleaned = installRes.tmpCleanedUp
 
@@ -597,7 +590,7 @@ class InstallJobManager(
                     }
                     permReport = if (manifest != null) {
                         try {
-                            permissionGranter(manifest)
+                            permissionGranter(manifest, checkAuthStillValid)
                         } catch (e: Exception) {
                             log("[安装队列] ⚠️ $jobId 赋权阶段异常: ${e.message}")
                             PermissionGrantReport(
@@ -654,13 +647,16 @@ class InstallJobManager(
                 )
             }
         } catch (e: Throwable) {
+            val dispatchUnknown = knownTmpCleaned == null
+            if (dispatchUnknown) unresolvedInstall = true
             val stagedCleaned = deleteAndVerify(stagedFile)
             val allCleaned = stagedCleaned && (knownTmpCleaned == true)
-            val errMsg = boundText("安装作业执行异常: ${e.message ?: e.javaClass.simpleName}", MAX_MESSAGE_CHARS)
+            val prefix = if (dispatchUnknown) "安装派发状态未知，已冻结队列，请核实后重启助手" else "安装作业执行异常"
+            val errMsg = boundText("$prefix: ${e.message ?: e.javaClass.simpleName}", MAX_MESSAGE_CHARS)
             log("[安装队列] ❌ $jobId 异常 (cleaned=$allCleaned): $errMsg")
             updateJob(jobId) { cur ->
                 cur.copy(
-                    status = InstallJobStatus.FAILED,
+                    status = if (dispatchUnknown) InstallJobStatus.UNCERTAIN else InstallJobStatus.FAILED,
                     queuedPosition = 0,
                     message = errMsg,
                     error = errMsg,
@@ -736,11 +732,8 @@ class InstallJobManager(
     }
 
     override fun close() {
-        closed = true
-        cancelQueuedJobs("服务停止，未启动的排队安装任务已取消")
-        synchronized(lock) {
-            activeReservations.clear()
-        }
+        synchronized(lock) { closed = true }
+        stopAccepting()
         worker.shutdown()
         try {
             if (!worker.awaitTermination(1_000, TimeUnit.MILLISECONDS)) {

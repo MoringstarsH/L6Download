@@ -72,8 +72,11 @@ class AppPermissionGrantEngine(
     private val bridge: PermissionCommandBridge,
     private val apiLevel: Int,
     private val permissionExistsOnDevice: (String) -> Boolean,
+    private val checkAuthStillValid: () -> Boolean = { true },
     private val log: (String) -> Unit = {}
 ) {
+
+    private fun ensureAuthorized() = check(checkAuthStillValid()) { "配对凭证已撤销，已停止高级权限授予" }
 
     fun grantAllDeclared(manifest: ApkManifestInfo): PermissionGrantReport {
         val pkg = manifest.packageName
@@ -120,6 +123,7 @@ class AppPermissionGrantEngine(
                     )
                 )
             } else {
+                ensureAuthorized()
                 val (ok, detail) = bridge.grantRuntimeOrSpecialPermission(pkg, perm)
                 if (ok) {
                     packageDump = bridge.dumpPackage(pkg) ?: packageDump
@@ -161,6 +165,7 @@ class AppPermissionGrantEngine(
 
             if (perm == PERM_POST_NOTIFICATIONS) {
                 if (apiLevel >= 33) {
+                    ensureAuthorized()
                     val (ok, detail) = bridge.grantRuntimeOrSpecialPermission(pkg, perm)
                     items.add(
                         PermissionGrantItem(
@@ -171,6 +176,7 @@ class AppPermissionGrantEngine(
                         )
                     )
                 } else {
+                    ensureAuthorized()
                     val (ok, detail) = bridge.setAndVerifyAppOp(pkg, "POST_NOTIFICATION", "allow")
                     items.add(
                         PermissionGrantItem(
@@ -196,6 +202,7 @@ class AppPermissionGrantEngine(
                 continue
             }
 
+            ensureAuthorized()
             val (ok, detail) = bridge.setAndVerifyAppOp(pkg, rule.opName, "allow")
             items.add(
                 PermissionGrantItem(
@@ -212,6 +219,7 @@ class AppPermissionGrantEngine(
             if (!effective(perm)) continue
             if (perm in FORBIDDEN_DESTRUCTIVE_PERMISSIONS) continue
 
+            ensureAuthorized()
             val (ok, detail) = bridge.grantRuntimeOrSpecialPermission(pkg, perm)
             if (ok) {
                 needsRestartHint = true
@@ -237,6 +245,7 @@ class AppPermissionGrantEngine(
 
         // 4. 电池优化白名单（BATTERY_WHITELIST）
         if (effective(PERM_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)) {
+            ensureAuthorized()
             val (ok, detail) = bridge.addAndVerifyBatteryWhitelist(pkg)
             items.add(
                 PermissionGrantItem(
@@ -327,7 +336,10 @@ class AppPermissionGrantEngine(
     }
 
     private fun appendService(pkg: String, component: String, key: String, category: String): PermissionGrantItem {
-        val ok = GrantSafety.append(pkg, component, key, bridge::getSecureSetting, bridge::putSecureSetting)
+        val ok = GrantSafety.append(pkg, component, key, bridge::getSecureSetting) { setting, value ->
+            ensureAuthorized()
+            bridge.putSecureSetting(setting, value)
+        }
         return PermissionGrantItem(component, category,
             if (ok) PermissionGrantStatus.GRANTED else PermissionGrantStatus.FAILED,
             if (ok) "服务列表已完整回读" else "服务校验、读取或写入失败，已停止")

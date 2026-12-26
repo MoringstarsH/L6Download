@@ -80,8 +80,8 @@ class CarHelperRuntime private constructor(
 
     // S12: 安装作业队列由 CarHelperRuntime 长期持有，跨 HTTP 端口切换/重启复用并延续不确定作业阻断状态
     private val installJobManager = InstallJobManager(
-        installRunner = { staged -> installApkFile(staged) },
-        permissionGranter = { manifest -> grantAllDeclaredPermissions(manifest) },
+        installRunner = { staged, check -> installApkFile(staged, check) },
+        permissionGranter = { manifest, check -> grantAllDeclaredPermissions(manifest, check) },
         isAuthValid = { pairingId, epoch ->
             pairingId.isBlank() || authManager.isPairingActive(pairingId, epoch)
         },
@@ -140,9 +140,11 @@ class CarHelperRuntime private constructor(
             closeJobManagerOnClose = false
         )
         try {
+            installJobManager.resumeAccepting()
             server.start()
             httpServer = server
         } catch (e: Exception) {
+            installJobManager.stopAccepting()
             appendLog("[API] ❌ 启动局域网服务失败 (端口 $port): ${e.message}")
         }
         refreshUiSnapshot()
@@ -160,13 +162,12 @@ class CarHelperRuntime private constructor(
 
     @Synchronized
     fun stopHttpServer() {
+        installJobManager.stopAccepting()
         try {
             httpServer?.close()
         } catch (_: Exception) {
         }
         httpServer = null
-        // S12: 停服关闭时终结未启动的排队任务并清理其 staging 文件，保留终态回执与不确定作业阻断状态
-        installJobManager.cancelQueuedJobs("车机局域网服务已停止，未启动的排队安装任务已取消")
         refreshUiSnapshot()
     }
 
@@ -412,11 +413,11 @@ class CarHelperRuntime private constructor(
         return adbEngine.grantPermission(packageName, permission)
     }
 
-    override fun installApkFile(stagedApkFile: File): PrivilegedOpResult {
-        return adbEngine.installManagedApk(stagedApkFile.absolutePath)
+    override fun installApkFile(stagedApkFile: File, checkAuthStillValid: () -> Boolean): PrivilegedOpResult {
+        return adbEngine.installManagedApk(stagedApkFile.absolutePath, checkAuthStillValid)
     }
 
-    override fun grantAllDeclaredPermissions(manifest: ApkManifestInfo): PermissionGrantReport {
+    override fun grantAllDeclaredPermissions(manifest: ApkManifestInfo, checkAuthStillValid: () -> Boolean): PermissionGrantReport {
         val pm = appContext.packageManager
         val pkg = manifest.packageName
         val matches = runCatching {
@@ -443,7 +444,8 @@ class CarHelperRuntime private constructor(
                 pkg, "VERIFY", com.flymeauto.carhelper.install.PermissionGrantStatus.FAILED, msg)), false, msg)
         }
         val engine = AppPermissionGrantEngine(
-            bridge = adbEngine.asPermissionCommandBridge(),
+            bridge = adbEngine.asPermissionCommandBridge(checkAuthStillValid),
+            checkAuthStillValid = checkAuthStillValid,
             apiLevel = Build.VERSION.SDK_INT,
             permissionExistsOnDevice = { perm ->
                 try {

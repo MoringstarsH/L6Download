@@ -68,6 +68,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_car_helper)
+        findViewById<android.widget.TextView>(R.id.versionLabel).text = "银河 L6 专属 · 本机无线 ADB Shell + 局域网受控联动（v${BuildConfig.VERSION_NAME}）"
 
         runtime = CarHelperRuntime.getInstance(this)
         CarHelperService.start(this)

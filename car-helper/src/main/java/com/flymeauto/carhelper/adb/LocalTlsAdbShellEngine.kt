@@ -815,13 +815,15 @@ class LocalTlsAdbShellEngine(
     fun runAdbShellIfConnected(
         command: String,
         timeoutMs: Long = LocalAdbTransport.DEFAULT_SHELL_TIMEOUT_MS,
-        markDisconnectedOnTimeout: Boolean = true
+        markDisconnectedOnTimeout: Boolean = true,
+        checkAuthStillValid: () -> Boolean = { true }
     ): LocalShellResult? {
         val t = activeTransport ?: return null
         if (!t.isConnected()) {
             discardActiveTransport()
             return null
         }
+        check(checkAuthStillValid()) { "配对凭证已撤销，已停止授权" }
         return try {
             t.shell(command, timeoutMs)
         } catch (e: Exception) {
@@ -938,7 +940,7 @@ class LocalTlsAdbShellEngine(
         )
     }
 
-    fun grantPermission(packageName: String, permission: String): PermissionGrantOutcome {
+    fun grantPermission(packageName: String, permission: String, checkAuthStillValid: () -> Boolean = { true }): PermissionGrantOutcome {
         require(RootServiceProtocol.isValidPackageName(packageName)) { "非法包名: $packageName" }
         require(RootServiceProtocol.isValidPermissionName(permission)) { "非法权限名: $permission" }
 
@@ -955,7 +957,7 @@ class LocalTlsAdbShellEngine(
                     message = "当前车机用户为 $currentUser，仅允许操作用户 0"
                 )
             }
-            val grantRes = runAdbShellIfConnected("pm grant --user 0 $packageName $permission")
+            val grantRes = runAdbShellIfConnected("pm grant --user 0 $packageName $permission", checkAuthStillValid = checkAuthStillValid)
             if (grantRes != null) {
                 val dumpRes = runAdbShellIfConnected("dumpsys package $packageName")
                 val granted = dumpRes != null && dumpRes.exitCode == 0 && GrantSafety.granted(dumpRes.output, permission)
@@ -972,6 +974,7 @@ class LocalTlsAdbShellEngine(
         }
 
         logInfo("[本机ADB] 本机 ADB TLS 不可用，降级走受控 RootService 执行权限授予 ($packageName / $permission)")
+        check(checkAuthStillValid()) { "配对凭证已撤销，已停止授权" }
         val rootRes = rootBridge.grantPermission(packageName, permission)
         val granted = rootRes.data["granted"] == "true"
         return PermissionGrantOutcome(
@@ -984,7 +987,7 @@ class LocalTlsAdbShellEngine(
         )
     }
 
-    fun installManagedApk(managedApkPath: String): PrivilegedOpResult {
+    fun installManagedApk(managedApkPath: String, checkAuthStillValid: () -> Boolean = { true }): PrivilegedOpResult {
         require(RootServiceProtocol.isValidManagedApkPath(managedApkPath)) { "APK 路径不在受控范围: $managedApkPath" }
 
         val fileName = managedApkPath.substringAfterLast('/')
@@ -1021,8 +1024,13 @@ class LocalTlsAdbShellEngine(
                 val t = activeTransport
                 if (t == null || !t.isConnected()) {
                     discardActiveTransport()
-                    return installViaRoot(managedApkPath)
+                    return installViaRoot(managedApkPath, checkAuthStillValid)
                 } else {
+                    if (!checkAuthStillValid()) {
+                        val cleaned = !needsCopy ||
+                            runAdbShellIfConnected("rm -f \"$tmpTarget\"", timeoutMs = 5_000L)?.exitCode == 0
+                        return revokedInstall(cleaned)
+                    }
                     try {
                         t.shell(installCmd, LocalAdbTransport.DEFAULT_INSTALL_TIMEOUT_MS) to null
                     } catch (e: Exception) {
@@ -1114,12 +1122,18 @@ class LocalTlsAdbShellEngine(
             }
         }
 
-        return installViaRoot(managedApkPath)
+        return installViaRoot(managedApkPath, checkAuthStillValid)
     }
 
-    private fun installViaRoot(managedApkPath: String): PrivilegedOpResult {
+    private fun revokedInstall(cleaned: Boolean) = PrivilegedOpResult(
+        false, "not_dispatched", -1, "", error = "配对凭证已撤销，未派发安装",
+        dispatched = false, tmpCleanedUp = cleaned
+    )
+
+    private fun installViaRoot(managedApkPath: String, checkAuthStillValid: () -> Boolean): PrivilegedOpResult {
         // 仅 NOT_DISPATCHED 允许安全降级走受控 RootService 执行 pm install
         logInfo("[本机ADB] 本机 ADB TLS 不可用（NOT_DISPATCHED），降级走受控 RootService 执行 pm install")
+        if (!checkAuthStillValid()) return revokedInstall(true)
         val rootRes = rootBridge.installApk(managedApkPath)
         val hasFailure = FAILURE_REGEX.containsMatchIn(rootRes.output)
         val hasSuccess = SUCCESS_REGEX.containsMatchIn(rootRes.output)
@@ -1145,7 +1159,7 @@ class LocalTlsAdbShellEngine(
         )
     }
 
-    fun asPermissionCommandBridge(): PermissionCommandBridge = object : PermissionCommandBridge {
+    fun asPermissionCommandBridge(checkAuthStillValid: () -> Boolean = { true }): PermissionCommandBridge = object : PermissionCommandBridge {
         override fun getCurrentUser(): String? {
             val adb = runAdbShellIfConnected("am get-current-user")
             if (adb != null && adb.exitCode == 0) return adb.output.trim()
@@ -1162,7 +1176,7 @@ class LocalTlsAdbShellEngine(
         }
 
         override fun grantRuntimeOrSpecialPermission(packageName: String, permission: String): Pair<Boolean, String> {
-            val outcome = grantPermission(packageName, permission)
+            val outcome = grantPermission(packageName, permission, checkAuthStillValid)
             return (outcome.ok && outcome.granted) to outcome.message
         }
 
@@ -1173,7 +1187,7 @@ class LocalTlsAdbShellEngine(
             ) {
                 return false to "参数无效 ($op / $mode)"
             }
-            val setRes = runAdbShellIfConnected("appops set --user 0 $packageName $op $mode")
+            val setRes = runAdbShellIfConnected("appops set --user 0 $packageName $op $mode", checkAuthStillValid = checkAuthStillValid)
             if (setRes != null && setRes.exitCode == 0) {
                 val getRes = runAdbShellIfConnected("appops get --user 0 $packageName $op")
                 val actual = parseAppOpsMode(getRes?.output.orEmpty(), op) ?: "unknown"
@@ -1184,6 +1198,7 @@ class LocalTlsAdbShellEngine(
                     "已执行 appops set $op，但回读为 $actual（预期 $mode）"
                 }
             }
+            check(checkAuthStillValid()) { "配对凭证已撤销，已停止授权" }
             val rootRes = rootBridge.setAppOp(packageName, op, mode)
             val actual = parseAppOpsMode(rootRes.data["afterRaw"].orEmpty(), op) ?: "unknown"
             val verified = rootRes.ok && actual == mode
@@ -1196,7 +1211,7 @@ class LocalTlsAdbShellEngine(
 
         override fun addAndVerifyBatteryWhitelist(packageName: String): Pair<Boolean, String> {
             if (!RootServiceProtocol.isValidPackageName(packageName)) return false to "非法包名"
-            val adbAdd = runAdbShellIfConnected("cmd deviceidle whitelist +$packageName || dumpsys deviceidle whitelist +$packageName")
+            val adbAdd = runAdbShellIfConnected("cmd deviceidle whitelist +$packageName || dumpsys deviceidle whitelist +$packageName", checkAuthStillValid = checkAuthStillValid)
             if (adbAdd != null && adbAdd.exitCode == 0) {
                 val readback = runAdbShellIfConnected("dumpsys deviceidle whitelist")?.output.orEmpty()
                 val verified = AppPermissionGrantEngine.isBatteryWhitelisted(readback, packageName)
@@ -1206,6 +1221,7 @@ class LocalTlsAdbShellEngine(
                     "执行加入电池白名单后回读未找到 $packageName"
                 }
             }
+            check(checkAuthStillValid()) { "配对凭证已撤销，已停止授权" }
             val rootAdd = rootBridge.addBatteryWhitelist(packageName)
             val rootList = rootBridge.getBatteryWhitelist()
             val verified = rootAdd.ok && AppPermissionGrantEngine.isBatteryWhitelisted(rootList.output, packageName)
@@ -1233,8 +1249,9 @@ class LocalTlsAdbShellEngine(
                 return false
             }
             if (activeTransport != null) {
-                return runAdbShellIfConnected("settings --user 0 put secure $key '$value'")?.exitCode == 0
+                return runAdbShellIfConnected("settings --user 0 put secure $key '$value'", checkAuthStillValid = checkAuthStillValid)?.exitCode == 0
             }
+            check(checkAuthStillValid()) { "配对凭证已撤销，已停止授权" }
             return rootBridge.putSecureSetting(key, value).ok
         }
     }

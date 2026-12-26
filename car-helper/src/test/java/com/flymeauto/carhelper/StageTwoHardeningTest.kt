@@ -81,8 +81,8 @@ class StageTwoHardeningTest {
             OverlaySetOutcome(true, packageName, "default", mode, true, "adb_shell", "ok")
         override fun grantPermission(packageName: String, permission: String) =
             PermissionGrantOutcome(true, packageName, permission, true, "adb_shell", "ok")
-        override fun installApkFile(stagedApkFile: File): PrivilegedOpResult = onInstall(stagedApkFile)
-        override fun grantAllDeclaredPermissions(manifest: ApkManifestInfo): PermissionGrantReport = onGrantAll(manifest)
+        override fun installApkFile(stagedApkFile: File, checkAuthStillValid: () -> Boolean): PrivilegedOpResult = onInstall(stagedApkFile)
+        override fun grantAllDeclaredPermissions(manifest: ApkManifestInfo, checkAuthStillValid: () -> Boolean): PermissionGrantReport = onGrantAll(manifest)
     }
 
     private fun pairToken(authMgr: PairingAuthManager): Pair<String, String> {
@@ -103,6 +103,7 @@ class StageTwoHardeningTest {
             connectTimeout = 5000
             readTimeout = 5000
             if (token != null) setRequestProperty("Authorization", "Bearer $token")
+            if (requestMethod == "POST" && this.url.path == "/api/v1/install") setRequestProperty("X-Async-Install", "1")
             extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
             if (body != null) {
                 doOutput = true
@@ -127,8 +128,8 @@ class StageTwoHardeningTest {
     fun s10_atomicSlotAndDualSpaceReservationRejectsUnknownSpaceAndEnforcesInFlightQuota() {
         val staging = tmp.newFolder("staging_s10")
         InstallJobManager(
-            installRunner = { PrivilegedOpResult(true, "adb_shell", 0, "Success") },
-            permissionGranter = { error("unused") },
+            installRunner = { _, _ -> PrivilegedOpResult(true, "adb_shell", 0, "Success") },
+            permissionGranter = { _, _ -> error("unused") },
             maxPendingJobs = 2
         ).use { mgr ->
             // Unknown space (usableSpace <= 0) must be rejected with 507
@@ -199,13 +200,15 @@ class StageTwoHardeningTest {
     @Test
     fun s11_workerExceptionWithUnknownTmpCleanupNeverClaimsCleanedUpTrue() {
         InstallJobManager(
-            installRunner = { throw RuntimeException("unexpected crash after tmp copy") },
-            permissionGranter = { error("unused") }
+            installRunner = { _, _ -> throw RuntimeException("unexpected crash after tmp copy") },
+            permissionGranter = { _, _ -> error("unused") }
         ).use { mgr ->
             val f = tmp.newFile("l6helper_crash.apk").apply { writeBytes(ByteArray(32)) }
             val enq = mgr.enqueue(f, "crash.apk", "a".repeat(64), 32L, false, "P") as EnqueueJobResult.Accepted
             val snap = awaitTerminal(mgr, enq.job.jobId)
-            assertEquals(InstallJobStatus.FAILED, snap.status)
+            assertEquals(InstallJobStatus.UNCERTAIN, snap.status)
+            assertTrue(mgr.isUnresolvedBlocked())
+            assertFalse(mgr.canAcceptNewJob())
             assertFalse("staged 文件应被真实删除", f.exists())
             assertFalse("installRunner 抛异常导致 tmp 清理状态未知时绝不能报 cleanedUp=true", snap.cleanedUp)
         }
@@ -220,7 +223,7 @@ class StageTwoHardeningTest {
         val releaseFirst = CountDownLatch(1)
 
         val sharedQueue = InstallJobManager(
-            installRunner = { file ->
+            installRunner = { file, _ ->
                 if (file.name.contains("uncertain") || enteredFirst.count > 0) {
                     enteredFirst.countDown()
                     releaseFirst.await(5, TimeUnit.SECONDS)
@@ -229,7 +232,7 @@ class StageTwoHardeningTest {
                     PrivilegedOpResult(true, "adb_shell", 0, "Success")
                 }
             },
-            permissionGranter = { error("unused") },
+            permissionGranter = { _, _ -> error("unused") },
             isAuthValid = { pid, ep -> pid.isBlank() || authMgr.isPairingActive(pid, ep) }
         )
 
@@ -485,13 +488,13 @@ class StageTwoHardeningTest {
         val releaseInstall = CountDownLatch(1)
 
         InstallJobManager(
-            installRunner = {
+            installRunner = { _, _ ->
                 installCalls.incrementAndGet()
                 enteredInstall.countDown()
                 releaseInstall.await(3, TimeUnit.SECONDS)
                 PrivilegedOpResult(true, "adb_shell", 0, "Success")
             },
-            permissionGranter = {
+            permissionGranter = { _, _ ->
                 grantCalls.incrementAndGet()
                 PermissionGrantReport("com.demo", emptyList(), false, "ok")
             },
@@ -613,8 +616,8 @@ class StageTwoHardeningTest {
 
         // Bounded history total bytes
         InstallJobManager(
-            installRunner = { PrivilegedOpResult(true, "adb_shell", 0, "Y".repeat(12_000)) },
-            permissionGranter = { error("unused") },
+            installRunner = { _, _ -> PrivilegedOpResult(true, "adb_shell", 0, "Y".repeat(12_000)) },
+            permissionGranter = { _, _ -> error("unused") },
             maxHistorySize = 30,
             maxHistoryTotalBytes = 30_000
         ).use { mgr ->
@@ -640,7 +643,7 @@ class StageTwoHardeningTest {
         val releaseSecond = CountDownLatch(1)
 
         InstallJobManager(
-            installRunner = { f ->
+            installRunner = { f, _ ->
                 executedOrder.add(f.name)
                 if (f.name.contains("1")) {
                     firstEntered.countDown()
@@ -651,7 +654,7 @@ class StageTwoHardeningTest {
                 }
                 PrivilegedOpResult(true, "adb_shell", 0, "Success")
             },
-            permissionGranter = { error("unused") }
+            permissionGranter = { _, _ -> error("unused") }
         ).use { mgr ->
             val f1 = tmp.newFile("l6helper_fifo_1.apk").apply { writeBytes(ByteArray(16)) }
             val f2 = tmp.newFile("l6helper_fifo_2.apk").apply { writeBytes(ByteArray(16)) }

@@ -426,6 +426,58 @@ class LocalTlsAdbShellEngineTest {
     }
 
     @Test
+    fun revokeAfterStagingCopyPreventsAdbAndRootDispatch() {
+        var authorized = true
+        val commands = mutableListOf<String>()
+        val rootInstallCalls = AtomicInteger(0)
+        val fakeBridge = object : RootServiceBridge by fakeRootBridge() {
+            override fun installApk(managedApkPath: String): RootServiceResponse {
+                rootInstallCalls.incrementAndGet()
+                return RootServiceResponse(ok = true, exitCode = 0, output = "Success")
+            }
+        }
+
+        val engine = LocalTlsAdbShellEngine(
+            rootBootstrapper = { fakeBridge.ping() },
+            rootBridge = fakeBridge,
+            pubKeyLineProvider = { "A".repeat(400) + " l6helper@adb" },
+            hasPersistentKeyProvider = { true },
+            transportFactory = {
+                object : LocalAdbTransport {
+                    private var connected = false
+                    override fun isConnected() = connected
+                    override fun connect(host: String, port: Int, timeoutMs: Long): Boolean {
+                        connected = true
+                        return true
+                    }
+                    override fun shell(command: String, timeoutMs: Long): LocalShellResult {
+                        commands.add(command)
+                        return when {
+                            command == "id -u" -> LocalShellResult(0, "0\n")
+                            command.startsWith("cp ") -> LocalShellResult(0, "").also { authorized = false }
+                            command.contains("/system/bin/pm") -> throw IOException("ADB shell 超时 (900000ms)")
+                            else -> LocalShellResult(0, "")
+                        }
+                    }
+                    override fun requestRoot(timeoutMs: Long) = ""
+                    override fun disconnect() { connected = false }
+                }
+            },
+            discoverTlsPort = { 41234 },
+            sleepFn = {}
+        )
+
+        assertTrue(engine.ensureConnected().adbConnected)
+        val result = engine.installManagedApk("/data/user/0/com.flymeauto.carhelper/cache/staging/l6helper_big258.apk") { authorized }
+        assertFalse(result.dispatched)
+        assertFalse(result.ok)
+        assertFalse(authorized)
+        assertTrue(commands.any { it.startsWith("rm -f ") })
+        assertFalse(commands.any { "/system/bin/pm" in it })
+        assertEquals(0, rootInstallCalls.get())
+    }
+
+    @Test
     fun p002_dispatchedInstallTimeoutOrDisconnect_neverFallsBackToDuplicateRootInstall() {
         val rootInstallCalls = AtomicInteger(0)
         val fakeBridge = object : RootServiceBridge by fakeRootBridge() {

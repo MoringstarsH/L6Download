@@ -116,6 +116,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        findViewById<android.widget.TextView>(R.id.versionLabel).text = "L6Download ${BuildConfig.VERSION_NAME}"
 
         viewModel = ViewModelProvider(this)[InstallerViewModel::class.java]
 

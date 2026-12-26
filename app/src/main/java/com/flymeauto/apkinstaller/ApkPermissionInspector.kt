@@ -33,7 +33,8 @@ data class ApkPermissionProfile(
     val requestsBatteryWhitelist: Boolean = false,
     val accessibilityServices: List<String> = emptyList(),
     val notificationListenerServices: List<String> = emptyList(),
-    val manualRequiredComponents: List<ManualRequiredComponent> = emptyList()
+    val manualRequiredComponents: List<ManualRequiredComponent> = emptyList(),
+    val declaredServices: Map<String, String> = emptyMap()
 ) {
     fun hasAdvancedDeclarations(): Boolean =
         appOpsPermissions.isNotEmpty() ||
@@ -259,6 +260,8 @@ object ApkPermissionInspector {
         var targetSdkVersion = 0
 
         val requestedPerms = linkedMapOf<String, Int>()
+        var applicationPermission = ""
+        val services = linkedMapOf<String, String>()
         val rawAccessibility = linkedSetOf<String>()
         val rawNotificationListeners = linkedSetOf<String>()
         val rawDeviceAdmins = linkedSetOf<String>()
@@ -291,9 +294,12 @@ object ApkPermissionInspector {
                         }
                     }
 
+                    "application" -> applicationPermission = strAttrs["permission"]?.trim().orEmpty()
+
                     "service" -> {
                         val svcName = strAttrs["name"]?.trim().orEmpty()
-                        val svcPerm = strAttrs["permission"]?.trim().orEmpty()
+                        val svcPerm = strAttrs["permission"]?.trim() ?: applicationPermission
+                        require(svcName.isNotEmpty() && services.size < 1024 && services.put(svcName, svcPerm) == null)
                         if (svcName.isNotEmpty() && svcPerm.isNotEmpty()) {
                             when (svcPerm) {
                                 PERM_BIND_ACCESSIBILITY_SERVICE -> rawAccessibility.add(svcName)
@@ -352,6 +358,7 @@ object ApkPermissionInspector {
             requestsBatteryWhitelist = battery,
             accessibilityServices = rawAccessibility.map { normalizeComponentName(packageName, it) },
             notificationListenerServices = rawNotificationListeners.map { normalizeComponentName(packageName, it) },
+            declaredServices = services.mapKeys { normalizeComponentName(packageName, it.key) },
             manualRequiredComponents = manualList
         )
     }

@@ -108,10 +108,12 @@ object AdbKeysUpdater {
 
         val tmpSuffix = UUID.randomUUID().toString().replace("-", "").take(8)
         val tempFile = File(parentDir, "${targetFile.name}.tmp.$tmpSuffix")
+        var replaced = false
         try {
             tempFile.writeText(finalContent, Charsets.UTF_8)
             applyPermissions(tempFile)
             atomicReplacer(tempFile, targetFile)
+            replaced = true
             applyPermissions(targetFile)
         } catch (e: Exception) {
             tempFile.delete()
@@ -120,7 +122,10 @@ object AdbKeysUpdater {
                 backupPath = backupFile?.absolutePath,
                 removedOldEntries = removedCount,
                 verifiedReadback = false,
-                message = "原子替换或权限设置失败（原文件已保留）: ${e.message}"
+                message = if (replaced) {
+                    val recovery = if (backupFile?.isFile == true) "原文件已替换，已留备份可恢复" else "新文件已写入，无备份"
+                    "替换后权限设置失败（$recovery）: ${e.message}"
+                } else "原子替换或权限设置失败（原文件已保留）: ${e.message}"
             )
         }
 

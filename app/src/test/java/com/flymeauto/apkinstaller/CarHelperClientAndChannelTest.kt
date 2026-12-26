@@ -114,16 +114,17 @@ class CarHelperClientAndChannelTest {
 
                         val (code, json) = when {
                             method == "GET" && path == "/api/v1/health" ->
-                                200 to JSONObject().put("service", "l6helper").put("protocolVersion", 1).put("pluginVersion", "1.0.0")
+                                200 to JSONObject().put("serverIdentity", CarHelperPairing.computeServerIdentity("abc123")).put("service", "l6helper").put("protocolVersion", 1).put("pluginVersion", "1.0.0")
 
                             method == "POST" && path == "/api/v1/pair" ->
-                                200 to JSONObject().put("token", issuedToken).put("deviceId", "dev_01").put("protocolVersion", 1)
+                                200 to JSONObject().put("androidId", "abc123").put("token", issuedToken).put("deviceId", "dev_01").put("protocolVersion", 1)
 
                             headers["authorization"] != "Bearer $issuedToken" ->
                                 401 to JSONObject().put("error", "Unauthorized")
 
                             method == "GET" && path == "/api/v1/status" || (method == "POST" && path == "/api/v1/adb-shell/ensure") ->
                                 200 to JSONObject()
+                                    .put("capabilities", JSONObject().put("asyncInstall", true))
                                     .put("model", "Geely L6")
                                     .put("androidId", "abc123")
                                     .put("pluginVersion", "1.0.0")

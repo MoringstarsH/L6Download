@@ -31,6 +31,19 @@ class StageTwoHardeningTest {
     @get:Rule
     val tmp = TemporaryFolder()
 
+    private fun healthResponse() = JSONObject().put("serverIdentity", CarHelperPairing.computeServerIdentity("test-car"))
+
+    private fun serveHealth(server: ServerSocket) {
+        server.accept().use { socket ->
+            val input = socket.getInputStream()
+            check(readHttpLine(input).orEmpty().contains("/api/v1/health"))
+            while (!readHttpLine(input).isNullOrEmpty()) Unit
+            val body = healthResponse().toString()
+            socket.getOutputStream().write(("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: " +
+                body.length + "\r\n\r\n" + body).toByteArray())
+        }
+    }
+
     private fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
@@ -242,6 +255,7 @@ class StageTwoHardeningTest {
         ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { ss ->
             val port = ss.localPort
             val srv = thread {
+                serveHealth(ss)
                 ss.accept().use { c ->
                     val inp = c.getInputStream()
                     readHttpLine(inp)
@@ -262,7 +276,7 @@ class StageTwoHardeningTest {
                 }
             }
             try {
-                val pairing = CarHelperPairing("127.0.0.1", port, token, "dev_1", 1000L)
+                val pairing = CarHelperPairing("127.0.0.1", port, token, "dev_1", 1000L, "test-car")
                 val res = client.installApk(
                     rawHost = "127.0.0.1",
                     port = port,
@@ -305,7 +319,9 @@ class StageTwoHardeningTest {
                             if (n <= 0) break
                             rem -= n
                         }
-                        val (code, json) = if (path == "/api/v1/install") {
+                        val (code, json) = if (path == "/api/v1/health") {
+                            200 to healthResponse()
+                        } else if (path == "/api/v1/install") {
                             202 to JSONObject().put("jobId", "job_poll401").put("status", "QUEUED")
                         } else {
                             401 to JSONObject().put("error", "revoked")
@@ -318,7 +334,7 @@ class StageTwoHardeningTest {
                 }
             }
             try {
-                val pairing = CarHelperPairing("127.0.0.1", port, token, "dev_1", 1000L)
+                val pairing = CarHelperPairing("127.0.0.1", port, token, "dev_1", 1000L, "test-car")
                 val res = client.installApk(
                     rawHost = "127.0.0.1",
                     port = port,
@@ -362,7 +378,9 @@ class StageTwoHardeningTest {
                             if (n <= 0) break
                             rem -= n
                         }
-                        val (code, json) = if (path == "/api/v1/install") {
+                        val (code, json) = if (path == "/api/v1/health") {
+                            200 to healthResponse()
+                        } else if (path == "/api/v1/install") {
                             202 to JSONObject().put("jobId", "job_badsha").put("status", "QUEUED")
                         } else {
                             200 to JSONObject()
@@ -380,7 +398,7 @@ class StageTwoHardeningTest {
                 }
             }
             try {
-                val pairing = CarHelperPairing("127.0.0.1", port, token, "dev_1", 1000L)
+                val pairing = CarHelperPairing("127.0.0.1", port, token, "dev_1", 1000L, "test-car")
                 val res = client.installApk(
                     rawHost = "127.0.0.1",
                     port = port,
@@ -409,6 +427,7 @@ class StageTwoHardeningTest {
         ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { ss ->
             val port = ss.localPort
             val srv = thread {
+                serveHealth(ss)
                 ss.accept().use { c ->
                     val inp = c.getInputStream()
                     val out = c.getOutputStream()
@@ -433,7 +452,7 @@ class StageTwoHardeningTest {
                 }
             }
             try {
-                val pairing = CarHelperPairing("127.0.0.1", port, token, "dev_1", 1000L)
+                val pairing = CarHelperPairing("127.0.0.1", port, token, "dev_1", 1000L, "test-car")
                 val res = CarHelperClient().installApk(
                     rawHost = "127.0.0.1",
                     port = port,
@@ -577,7 +596,7 @@ class StageTwoHardeningTest {
             CarHelperClient().installApk(
                 rawHost = "127.0.0.1",
                 port = 18623,
-                pairing = CarHelperPairing("127.0.0.1", 18623, "d".repeat(64), "dev_1", 1000L),
+                pairing = CarHelperPairing("127.0.0.1", 18623, "d".repeat(64), "dev_1", 1000L, "test-car"),
                 apkName = "cancel.apk",
                 openStream = { blockingStream },
                 isCancelled = { cancelled.get() },
@@ -713,7 +732,9 @@ class StageTwoHardeningTest {
                             if (n <= 0) break
                             rem -= n
                         }
-                        val (code, json) = if (path == "/api/v1/install") {
+                        val (code, json) = if (path == "/api/v1/health") {
+                            200 to healthResponse()
+                        } else if (path == "/api/v1/install") {
                             202 to JSONObject().put("jobId", "job_t01").put("status", "QUEUED").put("queuedPosition", 2)
                         } else {
                             val step = pollStep.incrementAndGet()
@@ -751,7 +772,7 @@ class StageTwoHardeningTest {
                     sleepFn = { now.addAndGet(40L) },
                     clockMs = { now.get() }
                 )
-                val pairing = CarHelperPairing("127.0.0.1", port, token, "dev_1", 1000L)
+                val pairing = CarHelperPairing("127.0.0.1", port, token, "dev_1", 1000L, "test-car")
                 val res = client.installApk(
                     rawHost = "127.0.0.1",
                     port = port,

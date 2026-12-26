@@ -183,12 +183,17 @@ class CarHelperClient(
         )
         val json = resp.json
         val caps = parseCapabilities(json)
+        val identity = json.optString("serverIdentity", resp.serverIdentityHeader).trim()
+        if (json.has("error") || (resp.serverIdentityHeader.isNotBlank() &&
+                !resp.serverIdentityHeader.equals(identity, ignoreCase = true))) {
+            throw CarHelperIdentityMismatchException("车机身份预检响应异常，已拒绝发送配对凭证")
+        }
         return CarHelperHealth(
             service = json.optString("service", ""),
             protocolVersion = json.optInt("protocolVersion", 0),
             pluginVersion = json.optString("pluginVersion", ""),
             apiVersion = json.optInt("apiVersion", caps.apiVersion),
-            serverIdentity = json.optString("serverIdentity", resp.serverIdentityHeader),
+            serverIdentity = identity,
             capabilities = caps
         )
     }
@@ -240,7 +245,7 @@ class CarHelperClient(
         onConnectionClosed: (Closeable) -> Unit = {}
     ): CarHelperStatus {
         requireBoundPairing(rawHost, port, pairing)
-        verifyPreflightIdentityIfBound(rawHost, port, pairing, onConnectionOpened, onConnectionClosed)
+        verifyPreflightIdentity(rawHost, port, pairing, onConnectionOpened, onConnectionClosed)
         val resp = requestJson(
             method = "GET",
             urlStr = buildUrl(rawHost, port, "/api/v1/status"),
@@ -262,7 +267,7 @@ class CarHelperClient(
         onConnectionClosed: (Closeable) -> Unit = {}
     ): CarHelperStatus {
         requireBoundPairing(rawHost, port, pairing)
-        verifyPreflightIdentityIfBound(rawHost, port, pairing, onConnectionOpened, onConnectionClosed)
+        verifyPreflightIdentity(rawHost, port, pairing, onConnectionOpened, onConnectionClosed)
         val resp = requestJson(
             method = "POST",
             urlStr = buildUrl(rawHost, port, "/api/v1/adb-shell/ensure"),
@@ -285,7 +290,7 @@ class CarHelperClient(
         onConnectionClosed: (Closeable) -> Unit = {}
     ): List<CarHelperAppInfo> {
         requireBoundPairing(rawHost, port, pairing)
-        verifyPreflightIdentityIfBound(rawHost, port, pairing, onConnectionOpened, onConnectionClosed)
+        verifyPreflightIdentity(rawHost, port, pairing, onConnectionOpened, onConnectionClosed)
         val resp = requestJson(
             method = "GET",
             urlStr = buildUrl(rawHost, port, "/api/v1/apps"),
@@ -325,7 +330,7 @@ class CarHelperClient(
         onConnectionClosed: (Closeable) -> Unit = {}
     ): CarHelperOverlaySetResult {
         requireBoundPairing(rawHost, port, pairing)
-        verifyPreflightIdentityIfBound(rawHost, port, pairing, onConnectionOpened, onConnectionClosed)
+        verifyPreflightIdentity(rawHost, port, pairing, onConnectionOpened, onConnectionClosed)
         val payload = JSONObject()
             .put("packageName", packageName)
             .put("mode", if (allow) "allow" else "default")
@@ -361,7 +366,7 @@ class CarHelperClient(
         onConnectionClosed: (Closeable) -> Unit = {}
     ): CarHelperPermissionResult {
         requireBoundPairing(rawHost, port, pairing)
-        verifyPreflightIdentityIfBound(rawHost, port, pairing, onConnectionOpened, onConnectionClosed)
+        verifyPreflightIdentity(rawHost, port, pairing, onConnectionOpened, onConnectionClosed)
         val payload = JSONObject()
             .put("packageName", packageName)
             .put("permission", permission)
@@ -395,6 +400,7 @@ class CarHelperClient(
         onConnectionClosed: (Closeable) -> Unit = {}
     ): CarHelperInstallJobStatus {
         requireBoundPairing(rawHost, port, pairing)
+        verifyPreflightIdentity(rawHost, port, pairing, onConnectionOpened, onConnectionClosed)
         val resp = requestJson(
             method = "GET",
             urlStr = buildUrl(rawHost, port, "/api/v1/install/jobs/$jobId"),
@@ -430,7 +436,6 @@ class CarHelperClient(
     ): CarHelperInstallResult {
         if (isCancelled()) throw CancellationException("任务已取消")
         requireBoundPairing(rawHost, port, pairing)
-        verifyPreflightIdentityIfBound(rawHost, port, pairing, onConnectionOpened, onConnectionClosed)
 
         log("[插件] 正在计算 APK 本地 SHA-256 摘要 ...")
         val (exactSize, sha256Hex) = computeSizeAndSha256(
@@ -448,6 +453,7 @@ class CarHelperClient(
         log("[插件] 摘要就绪: ${sha256Hex.take(12)}... (${exactSize} 字节, reqId=$requestId)，正在流式上传至车机插件 ...")
         onStageUpdate("正在上传 APK 至车机...")
 
+        verifyPreflightIdentity(rawHost, port, pairing, onConnectionOpened, onConnectionClosed)
         val url = URL(buildUrl(rawHost, port, "/api/v1/install"))
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -457,6 +463,7 @@ class CarHelperClient(
             doOutput = true
             setFixedLengthStreamingMode(exactSize)
             setRequestProperty("Authorization", "Bearer ${pairing.token}")
+            setRequestProperty("X-Async-Install", "1")
             setRequestProperty("Content-Type", "application/vnd.android.package-archive")
             setRequestProperty("X-Apk-Sha256", sha256Hex)
             setRequestProperty("X-Apk-Filename", apkName.replace("\r", "").replace("\n", "").take(120))
@@ -930,32 +937,30 @@ class CarHelperClient(
                 "目标地址 (${LocalApkHttpServer.normalizeHost(rawHost)}:$port) 与配对凭证 (${pairing.host}:${pairing.port}) 不匹配，已禁止发送凭证，请重新配对"
             )
         }
+        val expectedIdentity = pairing.serverIdentity.ifBlank {
+            CarHelperPairing.computeServerIdentity(pairing.carAndroidId)
+        }
+        if (!Regex("[0-9a-fA-F]{24}").matches(expectedIdentity) ||
+            (pairing.carAndroidId.isNotBlank() &&
+                !CarHelperPairing.computeServerIdentity(pairing.carAndroidId).equals(expectedIdentity, ignoreCase = true))) {
+            throw CarHelperIdentityMismatchException("缺少车机身份，已拒绝发送配对凭证，请重新配对")
+        }
     }
 
     /**
-     * S01: 当配对凭证记录了服务端身份指纹时，在发送 Bearer Token 前先通过无鉴权 /api/v1/health 复核车机身份；
+     * S01: 所有鉴权请求在发送 Bearer Token 前先通过无鉴权 /api/v1/health 复核车机身份；
      * 若目标 IP:端口已换为另一台车机，立即拒绝且绝不发送明文 Bearer Token。
      */
-    private fun verifyPreflightIdentityIfBound(
+    private fun verifyPreflightIdentity(
         rawHost: String,
         port: Int,
         pairing: CarHelperPairing,
         onConnectionOpened: (Closeable) -> Unit,
         onConnectionClosed: (Closeable) -> Unit
     ) {
-        val expectedIdentity = pairing.serverIdentity.ifBlank {
-            CarHelperPairing.computeServerIdentity(pairing.carAndroidId)
-        }
-        if (expectedIdentity.isBlank()) return
-
-        val h = try {
-            health(rawHost, port, onConnectionOpened, onConnectionClosed)
-        } catch (e: CarHelperApiException) {
-            throw e
-        } catch (_: Exception) {
-            return
-        }
-        if (h.serverIdentity.isNotBlank() && !h.serverIdentity.equals(expectedIdentity, ignoreCase = true)) {
+        val expectedIdentity = pairing.serverIdentity.ifBlank { CarHelperPairing.computeServerIdentity(pairing.carAndroidId) }
+        val h = health(rawHost, port, onConnectionOpened, onConnectionClosed)
+        if (!h.serverIdentity.equals(expectedIdentity, ignoreCase = true)) {
             throw CarHelperIdentityMismatchException(
                 "目标车机设备身份不匹配（已拒绝发送配对凭证），疑似更换了车机或同 IP 被其他设备占用，请重新配对"
             )

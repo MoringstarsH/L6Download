@@ -4,9 +4,6 @@ import android.content.Context
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -134,22 +131,12 @@ class CarHelperStore(
 
         val tmpFile = File(parent ?: File("."), "${file.name}.tmp.${UUID.randomUUID().toString().take(8)}")
         try {
-            tmpFile.writeText(obj.toString(), Charsets.UTF_8)
-            AdbIdentityStore.restrictPermissions(tmpFile)
-            try {
-                Files.move(
-                    tmpFile.toPath(),
-                    file.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(
-                    tmpFile.toPath(),
-                    file.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING
-                )
+            java.io.FileOutputStream(tmpFile).use { stream ->
+                AdbIdentityStore.restrictPermissions(tmpFile)
+                stream.write(obj.toString().toByteArray(Charsets.UTF_8))
+                stream.fd.sync()
             }
+            if (!tmpFile.renameTo(file)) throw IOException("原子替换配对凭证失败，旧凭证未更改")
             AdbIdentityStore.restrictPermissions(file)
             clearFailedBlocked = false
         } catch (e: IOException) {

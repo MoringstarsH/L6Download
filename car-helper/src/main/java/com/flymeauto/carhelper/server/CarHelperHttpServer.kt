@@ -59,8 +59,8 @@ interface CarHelperBackend {
     fun listThirdPartyApps(): List<CarAppInfo>
     fun setOverlay(packageName: String, mode: String): OverlaySetOutcome
     fun grantPermission(packageName: String, permission: String): PermissionGrantOutcome
-    fun installApkFile(stagedApkFile: File): PrivilegedOpResult
-    fun grantAllDeclaredPermissions(manifest: ApkManifestInfo): PermissionGrantReport =
+    fun installApkFile(stagedApkFile: File, checkAuthStillValid: () -> Boolean): PrivilegedOpResult
+    fun grantAllDeclaredPermissions(manifest: ApkManifestInfo, checkAuthStillValid: () -> Boolean): PermissionGrantReport =
         PermissionGrantReport(
             packageName = manifest.packageName,
             items = emptyList(),
@@ -88,8 +88,8 @@ class CarHelperHttpServer(
     private val log: (String) -> Unit = {},
     private val minFreeSpaceMarginBytes: Long = DEFAULT_MIN_FREE_SPACE_MARGIN_BYTES,
     private val installJobManager: InstallJobManager = InstallJobManager(
-        installRunner = { staged -> backend.installApkFile(staged) },
-        permissionGranter = { manifest -> backend.grantAllDeclaredPermissions(manifest) },
+        installRunner = { staged, check -> backend.installApkFile(staged, check) },
+        permissionGranter = { manifest, check -> backend.grantAllDeclaredPermissions(manifest, check) },
         isAuthValid = { pairingId, epoch ->
             pairingId.isBlank() || authManager.isPairingActive(pairingId, epoch)
         },
@@ -483,6 +483,11 @@ class CarHelperHttpServer(
         serverIdentity: String
     ) {
         val contentLength = headers["content-length"]?.toLongOrNull() ?: -1L
+        if (headers["x-async-install"]?.trim() != "1") {
+            writeJson(out, 426, "Upgrade Required", JSONObject().put("ok", false)
+                .put("error", "请升级手机端 L6Download 至 1.7.1+"), serverIdentity)
+            return
+        }
         val expectedSha = headers["x-apk-sha256"]?.trim()?.lowercase().orEmpty()
         val fileName = headers["x-apk-filename"]?.trim()?.take(120).orEmpty()
         val grantAllPermissions = headers["x-grant-all-permissions"]?.trim().equals("true", ignoreCase = true)
@@ -788,6 +793,7 @@ class CarHelperHttpServer(
     override fun close() {
         running.set(false)
         if (!closed.compareAndSet(false, true)) return
+        if (closeJobManagerOnClose) installJobManager.stopAccepting()
         closeQuietly(serverSocket)
         serverSocket = null
         activeSockets.toList().forEach { closeQuietly(it) }

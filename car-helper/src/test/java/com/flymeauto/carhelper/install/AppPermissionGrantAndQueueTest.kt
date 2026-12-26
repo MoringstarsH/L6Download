@@ -224,7 +224,7 @@ class AppPermissionGrantAndQueueTest {
         val allowFirstToFinish = CountDownLatch(1)
 
         val manager = InstallJobManager(
-            installRunner = { staged ->
+            installRunner = { staged, _ ->
                 val cur = activeConcurrency.incrementAndGet()
                 maxObservedConcurrency.accumulateAndGet(cur, ::maxOf)
                 try {
@@ -237,7 +237,7 @@ class AppPermissionGrantAndQueueTest {
                     activeConcurrency.decrementAndGet()
                 }
             },
-            permissionGranter = { manifest ->
+            permissionGranter = { manifest, _ ->
                 grantCalls.incrementAndGet()
                 PermissionGrantReport(
                     packageName = manifest.packageName,
@@ -399,12 +399,12 @@ class AppPermissionGrantAndQueueTest {
         val calls = AtomicInteger()
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
-        InstallJobManager(installRunner = {
+        InstallJobManager(installRunner = { _, _ ->
             calls.incrementAndGet()
             entered.countDown()
             release.await(3, TimeUnit.SECONDS)
             PrivilegedOpResult(false, "root_service_fallback", -1, "", uncertain = true)
-        }, permissionGranter = { error("unexpected") }).use { manager ->
+        }, permissionGranter = { _, _ -> error("unexpected") }).use { manager ->
             fun enqueue(name: String) = (manager.enqueue(tmp.newFile(name), name, "a".repeat(64), 0, false, "test")
                 as EnqueueJobResult.Accepted).job.jobId
             val one = enqueue("one")
@@ -415,6 +415,60 @@ class AppPermissionGrantAndQueueTest {
             assertEquals(InstallJobStatus.FAILED, awaitTerminal(manager, two).status)
             assertEquals(1, calls.get())
             assertFalse(manager.canAcceptNewJob())
+        }
+    }
+
+    @Test fun revokeBetweenSecureWritesNeverEnablesAccessibility() {
+        val writes = mutableMapOf<String, String>()
+        val bridge = object : PermissionCommandBridge {
+            override fun getCurrentUser() = "0"
+            override fun dumpPackage(packageName: String) = ""
+            override fun grantRuntimeOrSpecialPermission(packageName: String, permission: String) = error("unexpected")
+            override fun setAndVerifyAppOp(packageName: String, op: String, mode: String) = error("unexpected")
+            override fun addAndVerifyBatteryWhitelist(packageName: String) = error("unexpected")
+            override fun getSecureSetting(key: String) = writes[key] ?: "null"
+            override fun putSecureSetting(key: String, value: String): Boolean {
+                writes[key] = value
+                return true
+            }
+        }
+        val engine = AppPermissionGrantEngine(bridge, 30, { true }, checkAuthStillValid = { writes.isEmpty() })
+        val failure = runCatching { engine.grantAllDeclared(ApkManifestInfo("com.demo", "1", 1L,
+            accessibilityServices = listOf("com.demo/com.demo.Listener"))) }.exceptionOrNull()
+        assertTrue(failure?.message.orEmpty().contains("撤销"))
+        assertEquals(setOf("enabled_accessibility_services"), writes.keys)
+    }
+
+    @Test fun stopExcludesWorkerClaimAndRejectsLateUploadEvenAfterResume() {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val calls = AtomicInteger()
+        InstallJobManager(installRunner = { _, _ ->
+            calls.incrementAndGet()
+            started.countDown()
+            release.await(5, TimeUnit.SECONDS)
+            PrivilegedOpResult(true, "adb_shell", 0, "Success")
+        }, permissionGranter = { _, _ -> error("unexpected") }).use { manager ->
+            val sha = "a".repeat(64)
+            fun submit(name: String, reservation: String? = null) = manager.enqueue(tmp.newFile(name), name, sha,
+                1, false, "test", reservationId = reservation)
+            val first = submit("first") as EnqueueJobResult.Accepted
+            assertTrue(started.await(2, TimeUnit.SECONDS))
+            val pending = submit("pending") as EnqueueJobResult.Accepted
+            val upload = manager.tryReserveUpload(1, sha, tmp.root, 0, tmpDir = null,
+                spaceProvider = { 1000000L }) as ReserveUploadResult.Reserved
+            assertEquals(1, manager.stopAccepting())
+            assertFalse(manager.canAcceptNewJob())
+            assertTrue((submit("late") as EnqueueJobResult.Rejected).cleanedUp)
+            assertTrue(manager.getJob(pending.job.jobId)!!.cleanedUp)
+            assertEquals(InstallJobStatus.FAILED, manager.getJob(pending.job.jobId)!!.status)
+            manager.resumeAccepting()
+            assertTrue((submit("stale", upload.reservation.reservationId) as EnqueueJobResult.Rejected).cleanedUp)
+            release.countDown()
+            awaitTerminal(manager, first.job.jobId)
+            val next = submit("new") as EnqueueJobResult.Accepted
+            awaitTerminal(manager, next.job.jobId)
+            assertEquals(2, calls.get())
         }
     }
 

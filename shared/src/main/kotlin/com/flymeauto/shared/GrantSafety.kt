@@ -38,15 +38,21 @@ object GrantSafety {
     private val user = Regex("""User (\d+):(?:\s.*)?""")
     fun granted(dump: String, permission: String): Boolean {
         var userIndent = -1
-        var runtimeIndent = -1
+        var owner: String? = null
+        var sectionIndent = -1
         for (line in dump.lineSequence().filter { it.isNotBlank() }) {
             val text = line.trim()
             val indent = line.indexOfFirst { !it.isWhitespace() }
-            if (indent <= userIndent || text.startsWith("User ")) userIndent = -1
-            if (indent <= runtimeIndent || userIndent < 0) runtimeIndent = -1
-            if (user.matchEntire(text)?.groupValues?.get(1) == "0") userIndent = indent
-            if (userIndent >= 0 && text == "runtime permissions:") runtimeIndent = indent
-            if (runtimeIndent >= 0 && text.substringBefore(':') == permission &&
+            if (indent <= userIndent) owner = null
+            if (indent <= sectionIndent) sectionIndent = -1
+            if (text.startsWith("User ")) {
+                userIndent = indent
+                owner = user.matchEntire(text)?.groupValues?.get(1) ?: "unknown"
+                sectionIndent = -1
+            }
+            if ((owner == null && text == "install permissions:") ||
+                (owner == "0" && text == "runtime permissions:")) sectionIndent = indent
+            if (sectionIndent >= 0 && text.substringBefore(':') == permission &&
                 text.substringAfter(':').trim().substringBefore(',').trim() == "granted=true") return true
         }
         return false
