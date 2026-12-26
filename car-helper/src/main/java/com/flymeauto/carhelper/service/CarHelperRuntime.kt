@@ -356,7 +356,7 @@ class CarHelperRuntime private constructor(
         const val PREFS_NAME = "car_helper_prefs"
         const val KEY_SERVER_PORT = "server_port"
         const val KEY_BOOT_AUTO_START = "auto_start_on_boot"
-        const val PLUGIN_VERSION = "1.0.1"
+        const val PLUGIN_VERSION = "1.0.2"
         private const val MAX_LOG_LINES = 200
 
         @Volatile

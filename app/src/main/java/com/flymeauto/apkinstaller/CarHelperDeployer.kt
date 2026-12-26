@@ -116,6 +116,10 @@ class CarHelperDeployer(
             onStateChanged(PluginDeployState.Installing)
             log("[插件部署] 2/3 正在推送安装 L6Helper v$versionName 至车机 ...")
 
+            // 推送安装前静默清理可能残留的旧版 RootServiceMain，避免升级后占用抽象套接字
+            cleanupOldRootServiceSilently(cleanHost, request.telnetPort)
+            if (isCancelled()) throw CancellationException("部署已取消")
+
             val installRes = installExecutor(installConfig)
             if (isCancelled()) throw CancellationException("部署已取消")
             if (installRes.outcome != InstallOutcome.SUCCESS) {
@@ -154,6 +158,27 @@ class CarHelperDeployer(
         }
     }
 
+    private fun cleanupOldRootServiceSilently(cleanHost: String, telnetPort: Int) {
+        var telnet: TelnetTransport? = null
+        try {
+            telnet = telnetFactory(cleanHost, telnetPort).also { registerResource(it) }
+            telnet.connect {}
+            telnet.exec(CLEANUP_OLD_ROOT_SERVICE_CMD, timeoutMs = 8_000)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            // 无旧进程或预清理异常时静默忽略，不阻断后续安装
+        } finally {
+            telnet?.let {
+                unregisterResource(it)
+                try {
+                    it.close()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
     private fun launchCarHelperActivity(cleanHost: String, telnetPort: Int): Boolean {
         val telnet = telnetFactory(cleanHost, telnetPort).also { registerResource(it) }
         return try {
@@ -176,5 +201,15 @@ class CarHelperDeployer(
             } catch (_: Exception) {
             }
         }
+    }
+
+    companion object {
+        internal const val CLEANUP_OLD_ROOT_SERVICE_CMD =
+            "for f in /proc/[0-9]*/cmdline; do [ -r \"\$f\" ] || continue; " +
+                "p=\"\${f#/proc/}\"; p=\"\${p%/cmdline}\"; [ \"\$p\" = \"\$\$\" ] && continue; " +
+                "case \"\$(tr '\\0' ' ' < \"\$f\" 2>/dev/null)\" in " +
+                "*com.flymeauto.carhelper.root.RootServiceMain*) " +
+                "kill \"\$p\" 2>/dev/null; sleep 0.2 2>/dev/null; kill -9 \"\$p\" 2>/dev/null ;; " +
+                "esac; done; true"
     }
 }

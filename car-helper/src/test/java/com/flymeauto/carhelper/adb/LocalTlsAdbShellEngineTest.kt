@@ -8,6 +8,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.io.InputStream
 import java.util.concurrent.atomic.AtomicInteger
 
 class LocalTlsAdbShellEngineTest {
@@ -256,6 +257,149 @@ class LocalTlsAdbShellEngineTest {
         val install = engine.installManagedApk("/data/local/tmp/l6helper_test01.apk")
         assertTrue(install.ok)
         assertEquals("root_service_fallback", install.via)
+    }
+
+    @Test
+    fun readShellOutput_stopsAtMarkerAndDoesNotWaitForPeerClose() {
+        val payload = "0\n\n__l6rc_abcd1234_0\n".toByteArray(Charsets.UTF_8)
+        var reads = 0
+        val input = object : InputStream() {
+            override fun read(): Int = error("unused")
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                reads++
+                if (reads == 1) {
+                    System.arraycopy(payload, 0, b, off, payload.size)
+                    return payload.size
+                }
+                throw IOException("Stream closed.")
+            }
+        }
+
+        val raw = LibAdbTlsTransport.readShellOutput(input, "__l6rc_abcd1234_")
+
+        assertEquals("0\n\n__l6rc_abcd1234_0\n", raw)
+        // Must stop after reading the marker line instead of issuing a second read that
+        // would hit libadb 3.1.1's CLSE race and throw IOException("Stream closed.").
+        assertEquals(1, reads)
+    }
+
+    @Test
+    fun readShellOutput_acceptsPeerCloseWhenMarkerAlreadyArrived() {
+        val payload = "2000\n\n__l6rc_abcd1234_0".toByteArray(Charsets.UTF_8)
+        var reads = 0
+        val input = object : InputStream() {
+            override fun read(): Int = error("unused")
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                reads++
+                if (reads == 1) {
+                    System.arraycopy(payload, 0, b, off, payload.size)
+                    return payload.size
+                }
+                throw IOException("Stream closed.")
+            }
+        }
+
+        val raw = LibAdbTlsTransport.readShellOutput(input, "__l6rc_abcd1234_")
+
+        assertEquals("2000\n\n__l6rc_abcd1234_0", raw)
+        assertEquals(2, reads)
+    }
+
+    @Test
+    fun streamClosedDuringUidCheck_doesNotSendRootOrRestartAdbd() {
+        var requestRootCalls = 0
+        var injectCalls = 0
+        var restartCalls = 0
+        var connectCalls = 0
+        val fakeBridge = fakeRootBridge(
+            onInject = { injectCalls++ },
+            onRestart = { restartCalls++ }
+        )
+        val engine = LocalTlsAdbShellEngine(
+            rootBootstrapper = { fakeBridge.ping() },
+            rootBridge = fakeBridge,
+            pubKeyLineProvider = { "A".repeat(400) + " l6helper@adb" },
+            hasPersistentKeyProvider = { true },
+            transportFactory = {
+                object : LocalAdbTransport {
+                    private var connected = false
+                    override fun isConnected() = connected
+                    override fun connect(host: String, port: Int, timeoutMs: Long): Boolean {
+                        connectCalls++
+                        connected = true
+                        return true
+                    }
+                    override fun shell(command: String, timeoutMs: Long): LocalShellResult {
+                        throw IOException("Stream closed.")
+                    }
+                    override fun requestRoot(timeoutMs: Long): String {
+                        requestRootCalls++
+                        return ""
+                    }
+                    override fun disconnect() {
+                        connected = false
+                    }
+                }
+            },
+            discoverTlsPort = { 38975 },
+            sleepFn = {}
+        )
+
+        val status = engine.ensureConnected()
+
+        assertFalse(status.adbConnected)
+        assertEquals("Shell 读取失败", status.stage)
+        assertTrue(status.lastError.orEmpty().contains("Stream closed"))
+        assertEquals(0, requestRootCalls)
+        // ensureConnected must not inject adb_keys / kill adbd on a shell EOF race.
+        assertEquals(0, injectCalls)
+        assertEquals(0, restartCalls)
+        // 1 initial connection + 2 fresh reconnect verification attempts
+        assertEquals(3, connectCalls)
+    }
+
+    @Test
+    fun streamClosedOnceThenFreshReconnectSucceedsWithoutRootFlow() {
+        val fakeBridge = fakeRootBridge()
+        var requestRootCalls = 0
+        val created = AtomicInteger(0)
+        val engine = LocalTlsAdbShellEngine(
+            rootBootstrapper = { fakeBridge.ping() },
+            rootBridge = fakeBridge,
+            pubKeyLineProvider = { "A".repeat(400) + " l6helper@adb" },
+            hasPersistentKeyProvider = { true },
+            transportFactory = {
+                val id = created.incrementAndGet()
+                object : LocalAdbTransport {
+                    private var connected = false
+                    override fun isConnected() = connected
+                    override fun connect(host: String, port: Int, timeoutMs: Long): Boolean {
+                        connected = true
+                        return true
+                    }
+                    override fun shell(command: String, timeoutMs: Long): LocalShellResult {
+                        if (id == 1) throw IOException("Stream closed.")
+                        return LocalShellResult(0, "0\n")
+                    }
+                    override fun requestRoot(timeoutMs: Long): String {
+                        requestRootCalls++
+                        return ""
+                    }
+                    override fun disconnect() {
+                        connected = false
+                    }
+                }
+            },
+            discoverTlsPort = { 38975 },
+            sleepFn = {}
+        )
+
+        val status = engine.ensureConnected()
+
+        assertTrue(status.adbConnected)
+        assertEquals(0, status.adbShellUid)
+        assertEquals(0, requestRootCalls)
+        assertEquals(2, created.get())
     }
 
     private fun fakeRootBridge(

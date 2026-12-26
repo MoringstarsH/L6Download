@@ -10,8 +10,10 @@ import com.flymeauto.carhelper.root.RootServiceResponse
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.security.PrivateKey
 import java.security.cert.Certificate
+import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
@@ -142,20 +144,12 @@ class LibAdbTlsTransport(
         val current = manager ?: throw IOException("本机 ADB 未连接")
         return try {
             runWithTimeout(timeoutMs, "ADB shell") {
-                val marker = "__l6rc_"
-                val wrapped = "$command 2>&1; echo ${marker}\$?"
+                val marker = "__l6rc_${UUID.randomUUID().toString().replace("-", "").take(8)}_"
+                val wrapped = "$command 2>&1; __l6rc_rc=\$?; echo; echo ${marker}\$__l6rc_rc"
                 val raw = current.openStream("shell:$wrapped").use { stream ->
-                    val out = ByteArrayOutputStream()
-                    val buf = ByteArray(4096)
                     stream.openInputStream().use { inp ->
-                        while (true) {
-                            val n = inp.read(buf)
-                            if (n < 0) break
-                            if (n == 0) continue
-                            out.write(buf, 0, n)
-                        }
+                        readShellOutput(inp, marker)
                     }
-                    out.toString("UTF-8")
                 }
                 val lines = raw.replace("\r\n", "\n").lines()
                 val rcIdx = lines.indexOfLast { it.trim().startsWith(marker) }
@@ -184,7 +178,14 @@ class LibAdbTlsTransport(
                     val buf = ByteArray(1024)
                     stream.openInputStream().use { inp ->
                         while (true) {
-                            val n = inp.read(buf)
+                            val n = try {
+                                inp.read(buf)
+                            } catch (e: IOException) {
+                                // root: 流由 adbd 主动关闭；libadb 3.1.1 在等待 EOF 时可能抛
+                                // "Stream closed."，这里按正常 EOF 处理，避免把 root 响应吞掉。
+                                if (isStreamClosedException(e)) break
+                                throw e
+                            }
                             if (n < 0) break
                             if (n == 0) continue
                             out.write(buf, 0, n)
@@ -239,6 +240,43 @@ class LibAdbTlsTransport(
     }
 
     companion object {
+        /**
+         * 读取 shell 流直到收到带随机 marker 的 rc 行或 EOF。
+         *
+         * libadb-android 3.1.1 的 AdbStream.read() 在对端正常发送 CLSE 关闭流时，
+         * 若读线程正在等待下一次 read，会抛 IOException("Stream closed.") 而不是返回 -1。
+         * 这里一旦读到完整的 marker 行就立即停止读取并由调用方关闭流，避免再进入
+         * “等 EOF → 撞上 CLSE” 的竞态；若异常发生前 marker 已完整到达，也按正常 EOF 处理。
+         */
+        internal fun readShellOutput(input: InputStream, marker: String): String {
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(4096)
+            val markerLine = Regex("""(?:^|\n)${Regex.escape(marker)}\d+\r?\n""")
+            while (true) {
+                val n = try {
+                    input.read(buf)
+                } catch (e: IOException) {
+                    if (isStreamClosedException(e) && hasShellMarker(out.toString("UTF-8"), marker)) {
+                        break
+                    }
+                    throw e
+                }
+                if (n < 0) break
+                if (n == 0) continue
+                out.write(buf, 0, n)
+                if (markerLine.containsMatchIn(out.toString("UTF-8"))) {
+                    break
+                }
+            }
+            return out.toString("UTF-8")
+        }
+
+        private fun hasShellMarker(raw: String, marker: String): Boolean =
+            Regex("""(?:^|\n)${Regex.escape(marker)}\d+\r?(?:\n|$)""").containsMatchIn(raw)
+
+        private fun isStreamClosedException(e: IOException): Boolean =
+            e.message?.contains("Stream closed", ignoreCase = true) == true
+
         private fun createFreshManager(identity: AdbIdentityMaterial): AbsAdbConnectionManager {
             return object : AbsAdbConnectionManager() {
                 init {
@@ -423,6 +461,42 @@ class LocalTlsAdbShellEngine(
         // 7. 检查当前 Shell UID，若非 0 则发送 root: 提权并走健壮重连循环
         val initialTransport = activeTransport
         var (shellUid, uidErr) = if (initialTransport != null) readShellUid(initialTransport) else (null to "连接句柄为空")
+
+        // 读取 uid 异常（例如 libadb 对端关闭竞态导致 Stream closed）不等于“非 root”：
+        // 先尝试全新 TLS 连接重读，禁止把它误判成未提权而去发 root:/重注 adb_keys/杀 adbd。
+        var preRootReconnectAttempt = 0
+        while (shellUid == null && preRootReconnectAttempt < PRE_ROOT_READ_RETRIES) {
+            preRootReconnectAttempt++
+            logWarn("[本机ADB] ⚠️ 读取 shell uid 失败 (${uidErr ?: "未知异常"})，第 $preRootReconnectAttempt 次全新 TLS 重连校验 ...")
+            discardActiveTransport()
+            safeSleep(PRE_ROOT_RETRY_INTERVAL_MS)
+            val (ok, connErr) = connectFresh(tlsPort)
+            if (!ok || activeTransport == null) {
+                uidErr = connErr ?: "TLS 重连失败"
+                break
+            }
+            val pair = readShellUid(activeTransport!!)
+            shellUid = pair.first
+            uidErr = pair.second
+            if (shellUid == null) {
+                discardActiveTransport()
+            }
+        }
+        if (shellUid == null) {
+            discardActiveTransport()
+            val err = "本机 ADB Shell 读取失败 (port=$tlsPort): ${uidErr ?: "未知错误"}"
+            logWarn("[本机ADB] ❌ $err")
+            return updateStatus {
+                it.copy(
+                    adbConnected = false,
+                    tlsPort = tlsPort,
+                    adbShellUid = null,
+                    stage = "Shell 读取失败",
+                    lastError = err
+                )
+            }
+        }
+
         if (shellUid != 0) {
             logInfo("[本机ADB] 当前 ADB Shell uid=${shellUid ?: "未知"} (${uidErr ?: "非root"})，发送 root: 请求提权 ...")
             updateStatus { it.copy(stage = "发送 root: 提权") }
@@ -875,6 +949,8 @@ class LocalTlsAdbShellEngine(
         const val POST_RESTART_WAIT_MS = 3_000L
         const val POST_ROOT_MAX_RETRIES = 5
         const val POST_ROOT_RETRY_INTERVAL_MS = 1_000L
+        private const val PRE_ROOT_READ_RETRIES = 2
+        private const val PRE_ROOT_RETRY_INTERVAL_MS = 500L
 
         private val ANSI_CSI = Regex("""\u001B\[[0-9;?]*[ -/]*[@-~]""")
         private val PURE_DIGITS = Regex("""^\d+$""")

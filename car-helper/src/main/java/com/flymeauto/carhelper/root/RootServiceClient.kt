@@ -86,6 +86,8 @@ class RootServiceClient(
  */
 object RootServiceStarter {
 
+    private const val ROOT_SERVICE_MAIN_CLASS = "com.flymeauto.carhelper.root.RootServiceMain"
+
     fun buildStarterScript(apkPath: String, appUid: Int, logPath: String): String {
         val safeApk = apkPath.replace("\"", "\\\"")
         val safeLog = logPath.replace("\"", "\\\"")
@@ -94,8 +96,68 @@ object RootServiceStarter {
             appendLine("APK_PATH=\"$safeApk\"")
             appendLine("APP_UID=\"$appUid\"")
             appendLine("LOG_FILE=\"$safeLog\"")
-            appendLine("CLASSPATH=\"\$APK_PATH\" setsid nohup /system/bin/app_process /system/bin com.flymeauto.carhelper.root.RootServiceMain \"\$APP_UID\" >\"\$LOG_FILE\" 2>&1 </dev/null &")
+            appendLine("TARGET_CLASS=\"$ROOT_SERVICE_MAIN_CLASS\"")
+            appendLine("SOCKET_MARK=\"@${RootServiceProtocol.SOCKET_NAME}\"")
+            appendLine("OLD_PIDS=\"\"")
+            appendLine("for f in /proc/[0-9]*/cmdline; do")
+            appendLine("  [ -r \"\$f\" ] || continue")
+            appendLine("  pid=\"\${f#/proc/}\"")
+            appendLine("  pid=\"\${pid%/cmdline}\"")
+            appendLine("  [ \"\$pid\" = \"\$\$\" ] && continue")
+            appendLine("  cmd=\"\$(tr '\\0' ' ' < \"\$f\" 2>/dev/null)\"")
+            appendLine("  case \"\$cmd\" in")
+            appendLine("    *\"\$TARGET_CLASS\"*) OLD_PIDS=\"\$OLD_PIDS \$pid\" ;;")
+            appendLine("  esac")
+            appendLine("done")
+            appendLine("if [ -n \"\$OLD_PIDS\" ]; then")
+            appendLine("  kill \$OLD_PIDS 2>/dev/null || true")
+            appendLine("  sleep 0.2 2>/dev/null || sleep 1")
+            appendLine("  for pid in \$OLD_PIDS; do")
+            appendLine("    [ -d \"/proc/\$pid\" ] && kill -9 \"\$pid\" 2>/dev/null || true")
+            appendLine("  done")
+            appendLine("fi")
+            appendLine("i=0")
+            appendLine("while [ \"\$i\" -lt 15 ]; do")
+            appendLine("  alive=0")
+            appendLine("  for pid in \$OLD_PIDS; do")
+            appendLine("    if [ -d \"/proc/\$pid\" ]; then")
+            appendLine("      alive=1")
+            appendLine("      break")
+            appendLine("    fi")
+            appendLine("  done")
+            appendLine("  sock_busy=0")
+            appendLine("  if grep -q \"\$SOCKET_MARK\" /proc/net/unix 2>/dev/null; then")
+            appendLine("    sock_busy=1")
+            appendLine("  fi")
+            appendLine("  [ \"\$alive\" -eq 0 ] && [ \"\$sock_busy\" -eq 0 ] && break")
+            appendLine("  if sleep 0.1 2>/dev/null; then")
+            appendLine("    i=\$((i + 1))")
+            appendLine("  else")
+            appendLine("    sleep 1")
+            appendLine("    i=\$((i + 10))")
+            appendLine("  fi")
+            appendLine("done")
+            appendLine("CLASSPATH=\"\$APK_PATH\" setsid nohup /system/bin/app_process /system/bin $ROOT_SERVICE_MAIN_CLASS \"\$APP_UID\" >\"\$LOG_FILE\" 2>&1 </dev/null &")
         }
+    }
+
+    internal fun readLastNonBlankLine(logFile: File): String? {
+        return try {
+            if (!logFile.isFile) return null
+            logFile.readLines(Charsets.UTF_8)
+                .asReversed()
+                .firstOrNull { it.isNotBlank() }
+                ?.trim()
+                ?.take(240)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun appendLogTailToError(baseError: String?, logFile: File): String {
+        val base = baseError?.takeIf { it.isNotBlank() } ?: "等待 RootService 就绪超时"
+        val tail = readLastNonBlankLine(logFile)
+        return if (tail.isNullOrBlank()) base else "$base (rootsvc.log: $tail)"
     }
 
     fun ensureStarted(
@@ -144,7 +206,8 @@ object RootServiceStarter {
                 }
             }
         } catch (e: Exception) {
-            val msg = "连接本机 [::1]:23 自举 RootService 失败: ${e.message ?: e.javaClass.simpleName}"
+            val baseMsg = "连接本机 [::1]:23 自举 RootService 失败: ${e.message ?: e.javaClass.simpleName}"
+            val msg = appendLogTailToError(baseMsg, logFile)
             log("[RootService] ❌ $msg")
             return RootServiceResponse(ok = false, exitCode = -1, error = msg)
         }
@@ -164,7 +227,8 @@ object RootServiceStarter {
                 return lastPing
             }
         }
-        log("[RootService] ❌ 自举后未能 ping 通: ${lastPing.error}")
-        return lastPing
+        val finalError = appendLogTailToError(lastPing.error, logFile)
+        log("[RootService] ❌ 自举后未能 ping 通: $finalError")
+        return lastPing.copy(error = finalError)
     }
 }

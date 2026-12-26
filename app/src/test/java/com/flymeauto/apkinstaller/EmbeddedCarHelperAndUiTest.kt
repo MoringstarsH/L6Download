@@ -206,7 +206,13 @@ class EmbeddedCarHelperAndUiTest {
             ),
             states
         )
-        assertEquals(listOf("am start -n com.flymeauto.carhelper/.MainActivity"), launchedCommands)
+        assertEquals(
+            listOf(
+                CarHelperDeployer.CLEANUP_OLD_ROOT_SERVICE_CMD,
+                "am start -n com.flymeauto.carhelper/.MainActivity"
+            ),
+            launchedCommands
+        )
         assertNotNull(capturedFile)
         assertFalse("部署完成后私有缓存 APK 必须立即清理", capturedFile!!.exists())
     }
@@ -228,7 +234,15 @@ class EmbeddedCarHelperAndUiTest {
         )
 
         val states = mutableListOf<PluginDeployState>()
-        var telnetCalled = false
+        val executedCommands = mutableListOf<String>()
+        val fakeTelnet = object : TelnetTransport {
+            override fun connect(onBanner: (String) -> Unit) = Unit
+            override fun exec(command: String, timeoutMs: Long, onLine: (String) -> Unit): ShellResult {
+                executedCommands.add(command)
+                return ShellResult(0, "")
+            }
+            override fun close() = Unit
+        }
         val deployer = CarHelperDeployer(
             embeddedProvider = provider,
             installExecutor = {
@@ -240,10 +254,7 @@ class EmbeddedCarHelperAndUiTest {
                     installInvoked = false
                 )
             },
-            telnetFactory = { _, _ ->
-                telnetCalled = true
-                error("安装失败时不应调用拉起")
-            },
+            telnetFactory = { _, _ -> fakeTelnet },
             onStateChanged = { states.add(it) }
         )
 
@@ -257,11 +268,68 @@ class EmbeddedCarHelperAndUiTest {
         )
 
         assertFalse(result.succeeded)
-        assertFalse(telnetCalled)
+        assertEquals(listOf(CarHelperDeployer.CLEANUP_OLD_ROOT_SERVICE_CMD), executedCommands)
+        assertFalse("安装失败时不应调用 am start 拉起", executedCommands.any { it.startsWith("am start") })
         assertEquals(PluginDeployState.Preparing, states[0])
         assertEquals(PluginDeployState.Installing, states[1])
         assertTrue(states[2] is PluginDeployState.Failed)
         assertEquals(0, cacheDir.listFiles()?.size ?: 0)
+    }
+
+    @Test
+    fun oneClickDeployerIgnoresPreCleanupTelnetErrorAndStillSucceeds() {
+        val fakeApk = ByteArray(1024) { 5 }
+        val metaJson = buildMetaJson(versionName = "1.0.2", versionCode = 3L, sha256 = sha256(fakeApk), sizeBytes = fakeApk.size.toLong())
+        val cacheDir = tmp.newFolder("deploy_cleanup_err")
+        val provider = EmbeddedCarHelperProvider(
+            openAsset = { path ->
+                when (path) {
+                    EmbeddedCarHelperProvider.ASSET_META_PATH -> ByteArrayInputStream(metaJson.toByteArray(Charsets.UTF_8))
+                    EmbeddedCarHelperProvider.ASSET_APK_PATH -> ByteArrayInputStream(fakeApk)
+                    else -> throw IllegalArgumentException(path)
+                }
+            },
+            cacheDirProvider = { cacheDir }
+        )
+
+        var telnetCalls = 0
+        val deployer = CarHelperDeployer(
+            embeddedProvider = provider,
+            installExecutor = {
+                InstallExecutionResult(
+                    outcome = InstallOutcome.SUCCESS,
+                    stage = InstallStage.INSTALL,
+                    message = "安装成功",
+                    remotePath = "/data/local/tmp/l6dl_test.apk",
+                    installInvoked = true
+                )
+            },
+            telnetFactory = { _, _ ->
+                telnetCalls++
+                if (telnetCalls == 1) {
+                    error("pre-cleanup transient telnet error")
+                }
+                object : TelnetTransport {
+                    override fun connect(onBanner: (String) -> Unit) = Unit
+                    override fun exec(command: String, timeoutMs: Long, onLine: (String) -> Unit): ShellResult =
+                        ShellResult(0, "Starting: Intent { cmp=com.flymeauto.carhelper/.MainActivity }")
+                    override fun close() = Unit
+                }
+            }
+        )
+
+        val result = deployer.deploy(
+            PluginDeployRequest(
+                carIp = "10.78.95.173",
+                telnetPort = 23,
+                phoneIp = "10.78.95.1",
+                httpPort = 8088
+            )
+        )
+
+        assertTrue(result.succeeded)
+        assertTrue(result.launched)
+        assertEquals(2, telnetCalls)
     }
 
     @Test

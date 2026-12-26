@@ -108,8 +108,8 @@ val hasReleaseSigning = !releaseStoreFilePath.isNullOrBlank() &&
 val carHelperProject = project(":car-helper")
 val carHelperAndroid = carHelperProject.extensions.getByType(ApplicationExtension::class.java)
 val carHelperPackageName = carHelperAndroid.defaultConfig.applicationId ?: "com.flymeauto.carhelper"
-val carHelperVersionName = carHelperAndroid.defaultConfig.versionName ?: "1.0.1"
-val carHelperVersionCode = carHelperAndroid.defaultConfig.versionCode ?: 2
+val carHelperVersionName = carHelperAndroid.defaultConfig.versionName ?: "1.0.2"
+val carHelperVersionCode = carHelperAndroid.defaultConfig.versionCode ?: 3
 
 android {
     namespace = "com.flymeauto.apkinstaller"
@@ -119,8 +119,8 @@ android {
         applicationId = "com.flymeauto.apkinstaller"
         minSdk = 24
         targetSdk = 34
-        versionCode = 12
-        versionName = "1.6.0"
+        versionCode = 13
+        versionName = "1.6.1"
     }
 
     signingConfigs {

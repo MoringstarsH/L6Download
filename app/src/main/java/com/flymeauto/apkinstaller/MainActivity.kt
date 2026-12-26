@@ -817,7 +817,7 @@ class MainActivity : AppCompatActivity() {
                     tvLog.text = state.logText
                     val last = state.logText.trim().substringAfterLast('\n').substringAfter("] ")
                     findViewById<TextView>(R.id.feedback).text =
-                        if (last.isBlank() || last.contains("L6Download 1.6.0") || last.contains("已内置车机插件")) {
+                        if (last.isBlank() || last.contains("L6Download 1.6.1") || last.contains("已内置车机插件")) {
                             "请在驻车状态下操作"
                         } else {
                             last

@@ -324,7 +324,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     fun ensureStartupBanner() {
         if (initializedBanner) return
         initializedBanner = true
-        coordinator.appendLog("L6Download 1.6.0 已就绪")
+        coordinator.appendLog("L6Download 1.6.1 已就绪")
         val embeddedVer = uiState.value.embeddedCarHelperMeta?.versionName
         if (!embeddedVer.isNullOrBlank()) {
             coordinator.appendLog("已内置车机插件 L6Helper v$embeddedVer，可在「更多能力 → 车机插件」一键部署。")
@@ -413,7 +413,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
         coordinator.launchExclusive("正在与车机插件配对...", cancellable = true) { ctx ->
             ctx.log("========================================")
             ctx.log("[插件配对] 连接 ${LocalApkHttpServer.formatHostForUrl(cleanHost)}:$pluginPort 并校验 6 位配对码 ...")
-            val resp = carHelperClient.pair(cleanHost, pluginPort, pairingCode, "L6Download-1.6.0")
+            val resp = carHelperClient.pair(cleanHost, pluginPort, pairingCode, "L6Download-1.6.1")
             ctx.registerSecret(resp.token)
             try {
                 val pairing = CarHelperPairing(

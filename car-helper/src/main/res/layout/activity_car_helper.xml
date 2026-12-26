@@ -31,7 +31,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="银河 L6 专属 · 本机无线 ADB Shell + 局域网受控联动（v1.0.1）"
+                android:text="银河 L6 专属 · 本机无线 ADB Shell + 局域网受控联动（v1.0.2）"
                 android:textColor="#CBD5E1"
                 android:textSize="15sp" />
         </LinearLayout>
