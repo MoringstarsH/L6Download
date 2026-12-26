@@ -16,4 +16,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "FlymeAutoInstaller"
-include(":app")
+include(":app", ":car-helper")

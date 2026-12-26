@@ -1,0 +1,190 @@
+package com.flymeauto.carhelper.server
+
+import com.flymeauto.carhelper.adb.AdbKeysState
+import com.flymeauto.carhelper.adb.EvccAdbStatus
+import com.flymeauto.carhelper.adb.OverlaySetOutcome
+import com.flymeauto.carhelper.adb.PermissionGrantOutcome
+import com.flymeauto.carhelper.adb.PrivilegedOpResult
+import com.flymeauto.carhelper.adb.RootServiceState
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicInteger
+
+class CarHelperHttpServerTest {
+
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private fun sha256(data: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+
+    @Test
+    fun enforcesPairingBearerAuth_andHandlesAllControlledEndpoints() {
+        val installCount = AtomicInteger(0)
+        var currentOverlay = "default"
+
+        val authMgr = PairingAuthManager(File(tmp.root, "tokens.json"))
+        val backend = object : CarHelperBackend {
+            override fun getDeviceSummary() = CarDeviceSummary("Geely L6", "0123456789abcdef", "1.0.0", listOf("10.78.95.10"))
+            override fun getAdbStatus() = EvccAdbStatus(
+                rootServiceState = RootServiceState.CONNECTED,
+                rootServiceUid = 0,
+                adbConnected = true,
+                tlsPort = 40707,
+                hasPersistentKey = true,
+                adbKeysState = AdbKeysState.INJECTED,
+                adbShellUid = 0,
+                stage = "已连接 (uid=0)"
+            )
+            override fun ensureAdbShell() = getAdbStatus()
+            override fun listThirdPartyApps() = listOf(
+                CarAppInfo("com.example.nav", "高德车机版", "7.5.0", 750L, 10123, true, currentOverlay)
+            )
+            override fun setOverlay(packageName: String, mode: String): OverlaySetOutcome {
+                val before = currentOverlay
+                currentOverlay = mode
+                return OverlaySetOutcome(true, packageName, before, currentOverlay, true, "adb_shell", "ok")
+            }
+            override fun grantPermission(packageName: String, permission: String) =
+                PermissionGrantOutcome(true, packageName, permission, true, "adb_shell", "ok")
+            override fun installApkFile(stagedApkFile: File): PrivilegedOpResult {
+                installCount.incrementAndGet()
+                assertTrue(stagedApkFile.exists())
+                return PrivilegedOpResult(true, "adb_shell", 0, "Success")
+            }
+        }
+
+        val staging = File(tmp.root, "staging")
+        CarHelperHttpServer(
+            port = 0,
+            authManager = authMgr,
+            backend = backend,
+            stagingDir = staging,
+            allowLoopback = true
+        ).use { server ->
+            server.start()
+            val base = "http://127.0.0.1:${server.boundPort}"
+
+            // 1. /health open without token
+            val health = httpRequest("GET", "$base/api/v1/health")
+            assertEquals(200, health.first)
+            assertEquals("l6helper", JSONObject(health.second).getString("service"))
+
+            // 2. /status blocked without token
+            assertEquals(401, httpRequest("GET", "$base/api/v1/status").first)
+
+            // 3. /pair with 6-digit code issues Bearer token
+            val code = authMgr.getPairingCodeState().code
+            val pairResp = httpRequest(
+                "POST",
+                "$base/api/v1/pair",
+                body = JSONObject().put("code", code).put("deviceName", "TestPhone").toString().toByteArray()
+            )
+            assertEquals(200, pairResp.first)
+            val token = JSONObject(pairResp.second).getString("token")
+            assertEquals(64, token.length)
+
+            // 4. /status with token succeeds
+            val stResp = httpRequest("GET", "$base/api/v1/status", token = token)
+            assertEquals(200, stResp.first)
+            val stJson = JSONObject(stResp.second)
+            assertEquals(40707, stJson.getJSONObject("adbShell").getInt("tlsPort"))
+            assertEquals(0, stJson.getJSONObject("adbShell").getInt("uid"))
+
+            // 5. /apps & /overlay/set
+            val appsResp = httpRequest("GET", "$base/api/v1/apps", token = token)
+            assertEquals(200, appsResp.first)
+            assertEquals(1, JSONObject(appsResp.second).getJSONArray("apps").length())
+
+            val setResp = httpRequest(
+                "POST",
+                "$base/api/v1/overlay/set",
+                token = token,
+                body = JSONObject().put("packageName", "com.example.nav").put("mode", "allow").toString().toByteArray()
+            )
+            assertEquals(200, setResp.first)
+            assertEquals("allow", JSONObject(setResp.second).getString("afterMode"))
+
+            // 6. /permission/grant
+            val permResp = httpRequest(
+                "POST",
+                "$base/api/v1/permission/grant",
+                token = token,
+                body = JSONObject()
+                    .put("packageName", "com.example.nav")
+                    .put("permission", "android.permission.ACCESS_FINE_LOCATION")
+                    .toString().toByteArray()
+            )
+            assertEquals(200, permResp.first)
+            assertTrue(JSONObject(permResp.second).getBoolean("granted"))
+
+            // 7. /install rejects SHA-256 mismatch without calling pm install
+            val apkBytes = ByteArray(12_345) { (it % 251).toByte() }
+            val badInstall = httpRequest(
+                "POST",
+                "$base/api/v1/install",
+                token = token,
+                extraHeaders = mapOf("X-Apk-Sha256" to "f".repeat(64), "X-Apk-Filename" to "bad.apk"),
+                body = apkBytes
+            )
+            assertEquals(400, badInstall.first)
+            assertEquals(0, installCount.get())
+
+            // 8. /install accepts matching SHA-256, installs, and cleans up staged file
+            val goodInstall = httpRequest(
+                "POST",
+                "$base/api/v1/install",
+                token = token,
+                extraHeaders = mapOf("X-Apk-Sha256" to sha256(apkBytes), "X-Apk-Filename" to "good.apk"),
+                body = apkBytes
+            )
+            assertEquals(200, goodInstall.first)
+            assertEquals(1, installCount.get())
+            assertTrue(JSONObject(goodInstall.second).getBoolean("cleanedUp"))
+            assertTrue(staging.listFiles().orEmpty().isEmpty())
+
+            // 9. Revoking all immediately invalidates token
+            authMgr.revokeAll()
+            assertEquals(401, httpRequest("GET", "$base/api/v1/status", token = token).first)
+            assertFalse(JSONObject(httpRequest("GET", "$base/api/v1/status", token = token).second).optBoolean("ok", false))
+        }
+    }
+
+    private fun httpRequest(
+        method: String,
+        url: String,
+        token: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
+        body: ByteArray? = null
+    ): Pair<Int, String> {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = 5000
+            readTimeout = 5000
+            if (token != null) setRequestProperty("Authorization", "Bearer $token")
+            extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
+            if (body != null) {
+                doOutput = true
+                setFixedLengthStreamingMode(body.size)
+                setRequestProperty("Content-Type", if (extraHeaders.containsKey("X-Apk-Sha256")) "application/vnd.android.package-archive" else "application/json")
+            }
+        }
+        if (body != null) {
+            conn.outputStream.use { it.write(body) }
+        }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val resp = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+        conn.disconnect()
+        return code to resp
+    }
+}

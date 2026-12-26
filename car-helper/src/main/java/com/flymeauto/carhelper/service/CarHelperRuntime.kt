@@ -1,0 +1,371 @@
+package com.flymeauto.carhelper.service
+
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
+import com.flymeauto.carhelper.adb.AdbKeyMaterialStore
+import com.flymeauto.carhelper.adb.EvccAdbShellEngine
+import com.flymeauto.carhelper.adb.EvccAdbStatus
+import com.flymeauto.carhelper.adb.OverlaySetOutcome
+import com.flymeauto.carhelper.adb.PermissionGrantOutcome
+import com.flymeauto.carhelper.adb.PrivilegedOpResult
+import com.flymeauto.carhelper.root.RootServiceClient
+import com.flymeauto.carhelper.root.RootServiceStarter
+import com.flymeauto.carhelper.server.CarAppInfo
+import com.flymeauto.carhelper.server.CarDeviceSummary
+import com.flymeauto.carhelper.server.CarHelperBackend
+import com.flymeauto.carhelper.server.CarHelperHttpServer
+import com.flymeauto.carhelper.server.LanAccessGuard
+import com.flymeauto.carhelper.server.PairingAuthManager
+import com.flymeauto.carhelper.server.PairingCodeState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class CarHelperUiState(
+    val serverRunning: Boolean = false,
+    val serverPort: Int = CarHelperHttpServer.DEFAULT_PORT,
+    val lanAddresses: List<String> = emptyList(),
+    val pairingCode: PairingCodeState = PairingCodeState("------", 0L, 0L),
+    val pairedCount: Int = 0,
+    val adbStatus: EvccAdbStatus = EvccAdbStatus(),
+    val apps: List<CarAppInfo> = emptyList(),
+    val busy: Boolean = false,
+    val bootAutoStart: Boolean = false,
+    val logText: String = ""
+)
+
+/**
+ * 车机插件全局运行时协调器（单实例，由 ForegroundService 与 MainActivity 共用）。
+ */
+class CarHelperRuntime private constructor(
+    private val appContext: Context
+) : CarHelperBackend {
+
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val logLines = ArrayDeque<String>()
+
+    private val authManager = PairingAuthManager(
+        storageFile = File(appContext.noBackupFilesDir, "paired_tokens.json")
+    )
+    private val rootClient = RootServiceClient()
+    private val keyStore = AdbKeyMaterialStore(appContext)
+    private val adbEngine = EvccAdbShellEngine(
+        context = appContext,
+        rootBridge = rootClient,
+        keyStore = keyStore,
+        rootBootstrapper = { RootServiceStarter.ensureStarted(appContext, rootClient, ::appendLog) },
+        log = ::appendLog
+    )
+
+    @Volatile
+    private var httpServer: CarHelperHttpServer? = null
+
+    private val _uiState = MutableStateFlow(
+        CarHelperUiState(
+            serverPort = getConfiguredPort(),
+            lanAddresses = LanAccessGuard.detectLanAddresses(),
+            pairingCode = authManager.getPairingCodeState(),
+            pairedCount = authManager.pairedCount(),
+            adbStatus = adbEngine.status(),
+            bootAutoStart = isBootAutoStartEnabled()
+        )
+    )
+    val uiState: StateFlow<CarHelperUiState> = _uiState.asStateFlow()
+
+    fun getConfiguredPort(): Int =
+        prefs.getInt(KEY_SERVER_PORT, CarHelperHttpServer.DEFAULT_PORT).coerceIn(1024, 65535)
+
+    fun setConfiguredPort(port: Int) {
+        val valid = port.coerceIn(1024, 65535)
+        prefs.edit().putInt(KEY_SERVER_PORT, valid).apply()
+        restartHttpServer()
+    }
+
+    fun isBootAutoStartEnabled(): Boolean = prefs.getBoolean(KEY_BOOT_AUTO_START, false)
+
+    fun setBootAutoStartEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BOOT_AUTO_START, enabled).apply()
+        _uiState.update { it.copy(bootAutoStart = enabled) }
+        appendLog("[设置] 开机自启后台服务已${if (enabled) "开启" else "关闭"}")
+    }
+
+    @Synchronized
+    fun startHttpServerIfNeeded() {
+        val current = httpServer
+        if (current != null && current.isRunning()) {
+            refreshUiSnapshot()
+            return
+        }
+        val port = getConfiguredPort()
+        val stagingDir = File(appContext.cacheDir, "staging")
+        val server = CarHelperHttpServer(
+            port = port,
+            authManager = authManager,
+            backend = this,
+            stagingDir = stagingDir,
+            onPairedStateChanged = { refreshUiSnapshot() },
+            log = ::appendLog
+        )
+        try {
+            server.start()
+            httpServer = server
+        } catch (e: Exception) {
+            appendLog("[API] ❌ 启动局域网服务失败 (端口 $port): ${e.message}")
+        }
+        refreshUiSnapshot()
+    }
+
+    @Synchronized
+    fun restartHttpServer() {
+        try {
+            httpServer?.close()
+        } catch (_: Exception) {
+        }
+        httpServer = null
+        startHttpServerIfNeeded()
+    }
+
+    @Synchronized
+    fun stopHttpServer() {
+        try {
+            httpServer?.close()
+        } catch (_: Exception) {
+        }
+        httpServer = null
+        refreshUiSnapshot()
+    }
+
+    fun ensureAdbShellAsync() {
+        scope.launch {
+            _uiState.update { it.copy(busy = true) }
+            try {
+                ensureAdbShell()
+                refreshAppsInternal()
+            } finally {
+                _uiState.update { it.copy(busy = false) }
+                refreshUiSnapshot()
+            }
+        }
+    }
+
+    fun refreshAppsAsync() {
+        scope.launch {
+            _uiState.update { it.copy(busy = true) }
+            try {
+                refreshAppsInternal()
+            } finally {
+                _uiState.update { it.copy(busy = false) }
+                refreshUiSnapshot()
+            }
+        }
+    }
+
+    fun setOverlayAsync(packageName: String, allow: Boolean, onDone: (OverlaySetOutcome) -> Unit = {}) {
+        scope.launch {
+            _uiState.update { it.copy(busy = true) }
+            try {
+                val mode = if (allow) "allow" else "default"
+                val outcome = setOverlay(packageName, mode)
+                appendLog("[悬浮窗] $packageName -> $mode | 结果=${if (outcome.ok) "成功" else "失败"} (${outcome.message})")
+                refreshAppsInternal()
+                onDone(outcome)
+            } finally {
+                _uiState.update { it.copy(busy = false) }
+                refreshUiSnapshot()
+            }
+        }
+    }
+
+    fun refreshPairingCode() {
+        val st = authManager.refreshPairingCode()
+        appendLog("[配对] 已刷新 6 位配对码（有效期 ${st.remainingSeconds} 秒）")
+        refreshUiSnapshot()
+    }
+
+    fun revokeAllPairedDevices() {
+        val count = authManager.revokeAll()
+        appendLog("[配对] 已撤销全部 $count 台已配对设备并轮换配对码")
+        refreshUiSnapshot()
+    }
+
+    fun refreshUiSnapshot() {
+        val server = httpServer
+        _uiState.update {
+            it.copy(
+                serverRunning = server?.isRunning() == true,
+                serverPort = server?.boundPort ?: getConfiguredPort(),
+                lanAddresses = LanAccessGuard.detectLanAddresses(),
+                pairingCode = authManager.getPairingCodeState(),
+                pairedCount = authManager.pairedCount(),
+                adbStatus = adbEngine.status(),
+                bootAutoStart = isBootAutoStartEnabled()
+            )
+        }
+    }
+
+    private fun refreshAppsInternal() {
+        val list = listThirdPartyApps()
+        _uiState.update { it.copy(apps = list) }
+    }
+
+    // ==================== CarHelperBackend ====================
+
+    override fun getDeviceSummary(): CarDeviceSummary {
+        val androidId = try {
+            Settings.Secure.getString(appContext.contentResolver, Settings.Secure.ANDROID_ID).orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+        return CarDeviceSummary(
+            model = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
+            androidId = androidId,
+            pluginVersion = PLUGIN_VERSION,
+            lanAddresses = LanAccessGuard.detectLanAddresses()
+        )
+    }
+
+    override fun getAdbStatus(): EvccAdbStatus = adbEngine.status()
+
+    override fun ensureAdbShell(): EvccAdbStatus {
+        val st = adbEngine.ensureConnected()
+        refreshUiSnapshot()
+        return st
+    }
+
+    override fun listThirdPartyApps(): List<CarAppInfo> {
+        val pm = appContext.packageManager
+        val result = mutableListOf<CarAppInfo>()
+        val installed = try {
+            pm.getInstalledPackages(PackageManager.GET_PERMISSIONS)
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+        val thirdPartyFromPm = installed.filter { pkgInfo ->
+            val ai = pkgInfo.applicationInfo ?: return@filter false
+            val isSystem = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+            !isSystem && pkgInfo.packageName != appContext.packageName
+        }
+
+        if (thirdPartyFromPm.isNotEmpty()) {
+            for (pkgInfo in thirdPartyFromPm) {
+                val ai = pkgInfo.applicationInfo ?: continue
+                val pkg = pkgInfo.packageName
+                val label = try {
+                    pm.getApplicationLabel(ai).toString()
+                } catch (_: Exception) {
+                    pkg
+                }
+                val verName = pkgInfo.versionName ?: "unknown"
+                val verCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    pkgInfo.longVersionCode
+                } else {
+                    @Suppress("DEPRECATION")
+                    pkgInfo.versionCode.toLong()
+                }
+                val declaresFromPm = pkgInfo.requestedPermissions?.any {
+                    it == android.Manifest.permission.SYSTEM_ALERT_WINDOW
+                } == true
+                val (declaresRemote, opMode) = try {
+                    adbEngine.inspectOverlayMode(pkg)
+                } catch (_: Exception) {
+                    declaresFromPm to "unknown"
+                }
+                result.add(
+                    CarAppInfo(
+                        packageName = pkg,
+                        label = label,
+                        versionName = verName,
+                        versionCode = verCode,
+                        uid = ai.uid,
+                        declaresOverlay = declaresFromPm || declaresRemote,
+                        overlayMode = opMode
+                    )
+                )
+            }
+            return result.sortedWith(
+                compareByDescending<CarAppInfo> { it.declaresOverlay }
+                    .thenBy { it.label.lowercase() }
+            )
+        }
+
+        // 若 PackageManager 查询受限，兜底走 ADB Shell / RootService 枚举
+        val (entries, _) = adbEngine.listThirdPartyPackages()
+        for (entry in entries) {
+            if (entry.packageName == appContext.packageName) continue
+            val (declares, mode) = try {
+                adbEngine.inspectOverlayMode(entry.packageName)
+            } catch (_: Exception) {
+                false to "unknown"
+            }
+            result.add(
+                CarAppInfo(
+                    packageName = entry.packageName,
+                    label = entry.packageName,
+                    versionName = "-",
+                    versionCode = 0L,
+                    uid = entry.uid,
+                    declaresOverlay = declares,
+                    overlayMode = mode
+                )
+            )
+        }
+        return result.sortedWith(
+            compareByDescending<CarAppInfo> { it.declaresOverlay }
+                .thenBy { it.packageName.lowercase() }
+        )
+    }
+
+    override fun setOverlay(packageName: String, mode: String): OverlaySetOutcome {
+        return adbEngine.setOverlay(packageName, mode)
+    }
+
+    override fun grantPermission(packageName: String, permission: String): PermissionGrantOutcome {
+        return adbEngine.grantPermission(packageName, permission)
+    }
+
+    override fun installApkFile(stagedApkFile: File): PrivilegedOpResult {
+        return adbEngine.installManagedApk(stagedApkFile.absolutePath)
+    }
+
+    @Synchronized
+    fun appendLog(msg: String) {
+        val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        logLines.addLast("[$ts] $msg")
+        while (logLines.size > MAX_LOG_LINES) {
+            logLines.removeFirst()
+        }
+        val rendered = logLines.joinToString("\n")
+        _uiState.update { it.copy(logText = rendered) }
+    }
+
+    companion object {
+        const val PREFS_NAME = "car_helper_prefs"
+        const val KEY_SERVER_PORT = "server_port"
+        const val KEY_BOOT_AUTO_START = "auto_start_on_boot"
+        const val PLUGIN_VERSION = "1.0.0"
+        private const val MAX_LOG_LINES = 200
+
+        @Volatile
+        private var instance: CarHelperRuntime? = null
+
+        fun getInstance(context: Context): CarHelperRuntime {
+            return instance ?: synchronized(this) {
+                instance ?: CarHelperRuntime(context.applicationContext).also { instance = it }
+            }
+        }
+    }
+}
