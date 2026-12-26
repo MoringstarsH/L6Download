@@ -44,9 +44,9 @@ data class CarHelperStatus(
             "RootService: $rootServiceState"
         }
         val adbStr = if (adbConnected) {
-            "EVCC 本机 ADB Shell 已就绪 · 127.0.0.1:${tlsPort ?: "?"} (TLS) · uid=${adbShellUid ?: "?"}"
+            "本机无线 ADB Shell 已就绪 · 127.0.0.1:${tlsPort ?: "?"} (TLS) · uid=${adbShellUid ?: "?"}"
         } else {
-            "EVCC 本机 ADB Shell 未就绪（$adbStage）"
+            "本机无线 ADB Shell 未就绪（$adbStage）"
         }
         val keyStr = (if (hasPersistentKey) "持久密钥" else "待生成密钥") + " · adb_keys=$adbKeysState"
         val errLine = if (adbLastError.isNotBlank()) "\n最近错误：$adbLastError" else ""

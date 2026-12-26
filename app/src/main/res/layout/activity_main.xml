@@ -338,7 +338,7 @@
                         android:layout_height="wrap_content">
                         <TextView style="@style/Label"
                             android:id="@+id/tvCarHelperHint"
-                            android:text="推荐通道（免远程 ADB）：通过车机插件 L6Helper 直接流式校验上传并调用 EVCC 本机 ADB Shell 安装。" />
+                            android:text="推荐通道（免远程 ADB）：通过车机插件 L6Helper 直接流式校验上传并调用本机无线 ADB Shell 安装。" />
                         <Button style="@style/Action.Soft"
                             android:id="@+id/btnOpenHelperFromOptions"
                             android:text="前往配对 / 安装车机插件" />
@@ -428,7 +428,7 @@
                         <TextView
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="部署插件、6 位码配对与查看 EVCC 本机 ADB Shell"
+                            android:text="部署插件、6 位码配对与查看本机无线 ADB Shell"
                             android:textSize="12sp"
                             android:textColor="#60718B"
                             android:layout_marginTop="3dp"
@@ -474,7 +474,7 @@
                                 android:textSize="13sp"
                                 android:layout_marginTop="3dp"
                                 android:id="@+id/tvHelperMenuSummary"
-                                android:text="安装与拉起车机端插件、配对及 EVCC 本机 ADB Shell" />
+                                android:text="安装与拉起车机端插件、配对及本机无线 ADB Shell" />
                         </LinearLayout>
                         <ImageView
                             android:layout_width="17dp"
@@ -596,7 +596,7 @@
                         android:textStyle="bold"
                         android:textColor="#14283B"
                         android:layout_marginTop="16dp"
-                        android:text="2. 车机 EVCC 本机 ADB Shell 状态" />
+                        android:text="2. 车机本机无线 ADB Shell 状态" />
                     <TextView style="@style/Label"
                         android:textIsSelectable="true"
                         android:id="@+id/tvHelperStatus"

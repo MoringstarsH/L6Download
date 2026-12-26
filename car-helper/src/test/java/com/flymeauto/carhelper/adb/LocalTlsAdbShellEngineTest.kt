@@ -1,0 +1,289 @@
+package com.flymeauto.carhelper.adb
+
+import com.flymeauto.carhelper.root.LocalShellResult
+import com.flymeauto.carhelper.root.RootServiceBridge
+import com.flymeauto.carhelper.root.RootServiceResponse
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
+
+class LocalTlsAdbShellEngineTest {
+
+    @Test
+    fun fullFlow_injectsAdbKeys_createsFreshTransportAfterRoot_retriesAcrossPortChange() {
+        var enabledWireless = false
+        var keyInjected = false
+        var adbdRestarted = 0
+        val portSeq = ArrayDeque(listOf(40701, 40702, null, 40703, 40703))
+        var adbUid = 2000
+        var overlayMode = "default"
+        val createdCount = AtomicInteger(0)
+        val disconnectedIds = mutableSetOf<Int>()
+        var postRootConnectAttempt = 0
+
+        val fakeBridge = fakeRootBridge(
+            onEnable = { enabledWireless = true },
+            onInject = { keyInjected = true },
+            onRestart = { adbdRestarted++ }
+        )
+
+        val engine = LocalTlsAdbShellEngine(
+            rootBootstrapper = { fakeBridge.ping() },
+            rootBridge = fakeBridge,
+            pubKeyLineProvider = { "A".repeat(400) + " l6helper@adb" },
+            hasPersistentKeyProvider = { true },
+            transportFactory = {
+                val id = createdCount.incrementAndGet()
+                object : LocalAdbTransport {
+                    private var connected = false
+                    override fun isConnected(): Boolean = connected
+                    override fun connect(host: String, port: Int, timeoutMs: Long): Boolean {
+                        assertEquals("127.0.0.1", host)
+                        if (!keyInjected) return false
+                        if (adbUid == 0) {
+                            postRootConnectAttempt++
+                            // Simulate transient failure on first post-root attempt, succeed on second
+                            if (postRootConnectAttempt == 1) {
+                                throw IOException("transient TLS handshake reset")
+                            }
+                        }
+                        connected = true
+                        return true
+                    }
+                    override fun shell(command: String, timeoutMs: Long): LocalShellResult {
+                        return when {
+                            command == "id -u" -> LocalShellResult(0, "$adbUid\r\n")
+                            command == "am get-current-user" -> LocalShellResult(0, "0")
+                            command.startsWith("appops get --user 0 com.demo.app") ->
+                                LocalShellResult(0, "SYSTEM_ALERT_WINDOW: $overlayMode")
+                            command.startsWith("appops set --user 0 com.demo.app SYSTEM_ALERT_WINDOW allow") -> {
+                                overlayMode = "allow"
+                                LocalShellResult(0, "")
+                            }
+                            else -> LocalShellResult(0, "")
+                        }
+                    }
+                    override fun requestRoot(timeoutMs: Long): String {
+                        adbUid = 0
+                        connected = false
+                        disconnectedIds.add(id)
+                        return "restarting adbd as root"
+                    }
+                    override fun disconnect() {
+                        connected = false
+                        disconnectedIds.add(id)
+                    }
+                }
+            },
+            discoverTlsPort = { if (portSeq.isEmpty()) 40703 else portSeq.removeFirst() },
+            sleepFn = {}
+        )
+
+        val status = engine.ensureConnected()
+        assertTrue(enabledWireless)
+        assertTrue(keyInjected)
+        assertEquals(1, adbdRestarted)
+        assertEquals(RootServiceState.CONNECTED, status.rootServiceState)
+        assertEquals(AdbKeysState.INJECTED, status.adbKeysState)
+        assertTrue(status.adbConnected)
+        assertEquals(40703, status.tlsPort)
+        assertEquals(0, status.adbShellUid)
+        // Must create fresh transport instances across retries rather than reusing the same one
+        assertTrue("Expected >= 4 fresh transport instances, got ${createdCount.get()}", createdCount.get() >= 4)
+        // All prior instances before the final active one were disconnected
+        assertTrue(disconnectedIds.contains(1))
+        assertTrue(disconnectedIds.contains(2))
+        assertTrue(disconnectedIds.contains(3))
+
+        val overlayRes = engine.setOverlay("com.demo.app", "allow")
+        assertTrue(overlayRes.ok)
+        assertTrue(overlayRes.verified)
+        assertEquals("adb_shell", overlayRes.via)
+        assertEquals("default", overlayRes.beforeMode)
+        assertEquals("allow", overlayRes.afterMode)
+    }
+
+    @Test
+    fun postRootReconnect_succeedsWhenPortStaysSameWithFreshInstance() {
+        var adbUid = 2000
+        val createdCount = AtomicInteger(0)
+        var postRootAttempts = 0
+        val fakeBridge = fakeRootBridge()
+
+        val engine = LocalTlsAdbShellEngine(
+            rootBootstrapper = { fakeBridge.ping() },
+            rootBridge = fakeBridge,
+            pubKeyLineProvider = { "A".repeat(400) + " l6helper@adb" },
+            hasPersistentKeyProvider = { true },
+            transportFactory = {
+                val id = createdCount.incrementAndGet()
+                object : LocalAdbTransport {
+                    private var connected = false
+                    override fun isConnected() = connected
+                    override fun connect(host: String, port: Int, timeoutMs: Long): Boolean {
+                        assertEquals(38975, port)
+                        if (adbUid == 0) {
+                            postRootAttempts++
+                            if (postRootAttempts == 1) return false
+                        }
+                        connected = true
+                        return true
+                    }
+                    override fun shell(command: String, timeoutMs: Long) = LocalShellResult(0, adbUid.toString())
+                    override fun requestRoot(timeoutMs: Long): String {
+                        adbUid = 0
+                        connected = false
+                        return "restarting adbd as root"
+                    }
+                    override fun disconnect() {
+                        connected = false
+                    }
+                }
+            },
+            discoverTlsPort = { 38975 },
+            sleepFn = {}
+        )
+
+        val status = engine.ensureConnected()
+        assertTrue(status.adbConnected)
+        assertEquals(38975, status.tlsPort)
+        assertEquals(0, status.adbShellUid)
+        assertEquals(3, createdCount.get())
+    }
+
+    @Test
+    fun postRootFallback_reinjectsAdbKeysAndRestartsAdbdAfterFiveFailedRetries() {
+        var adbUid = 2000
+        var injectCalls = 0
+        var restartCalls = 0
+        var rekeyDone = false
+        val fakeBridge = fakeRootBridge(
+            onInject = {
+                injectCalls++
+                rekeyDone = true
+            },
+            onRestart = { restartCalls++ }
+        )
+
+        val engine = LocalTlsAdbShellEngine(
+            rootBootstrapper = { fakeBridge.ping() },
+            rootBridge = fakeBridge,
+            pubKeyLineProvider = { "A".repeat(400) + " l6helper@adb" },
+            hasPersistentKeyProvider = { true },
+            transportFactory = {
+                object : LocalAdbTransport {
+                    private var connected = false
+                    override fun isConnected() = connected
+                    override fun connect(host: String, port: Int, timeoutMs: Long): Boolean {
+                        if (adbUid == 0 && !rekeyDone) return false
+                        connected = true
+                        return true
+                    }
+                    override fun shell(command: String, timeoutMs: Long) = LocalShellResult(0, adbUid.toString())
+                    override fun requestRoot(timeoutMs: Long): String {
+                        adbUid = 0
+                        connected = false
+                        return "restarting adbd as root"
+                    }
+                    override fun disconnect() {
+                        connected = false
+                    }
+                }
+            },
+            discoverTlsPort = { if (rekeyDone) 41999 else 38975 },
+            sleepFn = {}
+        )
+
+        val status = engine.ensureConnected()
+        assertTrue(status.adbConnected)
+        assertEquals(0, status.adbShellUid)
+        assertEquals(41999, status.tlsPort)
+        assertEquals(1, injectCalls)
+        assertEquals(1, restartCalls)
+    }
+
+    @Test
+    fun fallsBackToControlledRootServiceWhenAdbTlsUnavailable_andParsesShellUid() {
+        assertEquals(0, LocalTlsAdbShellEngine.parseShellUid("\u001B[0m0\r\n"))
+        assertEquals(2000, LocalTlsAdbShellEngine.parseShellUid("2000\n"))
+        assertEquals(null, LocalTlsAdbShellEngine.parseShellUid("error: closed"))
+
+        var rootOverlayCalled = false
+        val fakeBridge = fakeRootBridge(
+            onSetOverlay = { _, mode ->
+                rootOverlayCalled = true
+                RootServiceResponse(
+                    ok = true,
+                    exitCode = 0,
+                    data = mapOf(
+                        "beforeRaw" to "SYSTEM_ALERT_WINDOW: default",
+                        "afterRaw" to "SYSTEM_ALERT_WINDOW: $mode"
+                    )
+                )
+            }
+        )
+
+        val engine = LocalTlsAdbShellEngine(
+            rootBootstrapper = { fakeBridge.ping() },
+            rootBridge = fakeBridge,
+            pubKeyLineProvider = { "A".repeat(400) + " l6helper@adb" },
+            hasPersistentKeyProvider = { true },
+            transportFactory = {
+                object : LocalAdbTransport {
+                    override fun isConnected() = false
+                    override fun connect(host: String, port: Int, timeoutMs: Long) = false
+                    override fun shell(command: String, timeoutMs: Long) = error("disconnected")
+                    override fun requestRoot(timeoutMs: Long) = error("disconnected")
+                    override fun disconnect() = Unit
+                }
+            },
+            discoverTlsPort = { null },
+            sleepFn = {}
+        )
+
+        val status = engine.ensureConnected()
+        assertFalse(status.adbConnected)
+        assertEquals(RootServiceState.CONNECTED, status.rootServiceState)
+
+        val overlay = engine.setOverlay("com.demo.app", "allow")
+        assertTrue(rootOverlayCalled)
+        assertTrue(overlay.ok)
+        assertEquals("root_service_fallback", overlay.via)
+
+        val install = engine.installManagedApk("/data/local/tmp/l6helper_test01.apk")
+        assertTrue(install.ok)
+        assertEquals("root_service_fallback", install.via)
+    }
+
+    private fun fakeRootBridge(
+        onEnable: () -> Unit = {},
+        onInject: () -> Unit = {},
+        onRestart: () -> Unit = {},
+        onSetOverlay: (String, String) -> RootServiceResponse = { _, _ -> RootServiceResponse(true) }
+    ): RootServiceBridge = object : RootServiceBridge {
+        override fun ping() = RootServiceResponse(true, data = mapOf("uid" to "0"))
+        override fun enableWirelessAdb(): RootServiceResponse {
+            onEnable()
+            return RootServiceResponse(true, output = "adb_wifi_enabled=1")
+        }
+        override fun getTlsPortInfo() = RootServiceResponse(true)
+        override fun injectAdbKey(pubkeyLine: String): RootServiceResponse {
+            onInject()
+            return RootServiceResponse(true, output = "injected")
+        }
+        override fun restartAdbd(): RootServiceResponse {
+            onRestart()
+            return RootServiceResponse(true)
+        }
+        override fun getDeviceInfo() = RootServiceResponse(true)
+        override fun listThirdPartyPackages() = RootServiceResponse(true)
+        override fun inspectOverlay(packageName: String) = RootServiceResponse(true)
+        override fun setOverlay(packageName: String, mode: String) = onSetOverlay(packageName, mode)
+        override fun grantPermission(packageName: String, permission: String) = RootServiceResponse(true)
+        override fun installApk(managedApkPath: String) =
+            RootServiceResponse(ok = true, exitCode = 0, output = "Success")
+    }
+}

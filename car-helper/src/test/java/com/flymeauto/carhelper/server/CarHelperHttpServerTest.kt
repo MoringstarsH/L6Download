@@ -1,7 +1,7 @@
 package com.flymeauto.carhelper.server
 
 import com.flymeauto.carhelper.adb.AdbKeysState
-import com.flymeauto.carhelper.adb.EvccAdbStatus
+import com.flymeauto.carhelper.adb.LocalAdbShellStatus
 import com.flymeauto.carhelper.adb.OverlaySetOutcome
 import com.flymeauto.carhelper.adb.PermissionGrantOutcome
 import com.flymeauto.carhelper.adb.PrivilegedOpResult
@@ -35,7 +35,7 @@ class CarHelperHttpServerTest {
         val authMgr = PairingAuthManager(File(tmp.root, "tokens.json"))
         val backend = object : CarHelperBackend {
             override fun getDeviceSummary() = CarDeviceSummary("Geely L6", "0123456789abcdef", "1.0.0", listOf("10.78.95.10"))
-            override fun getAdbStatus() = EvccAdbStatus(
+            override fun getAdbStatus() = LocalAdbShellStatus(
                 rootServiceState = RootServiceState.CONNECTED,
                 rootServiceUid = 0,
                 adbConnected = true,

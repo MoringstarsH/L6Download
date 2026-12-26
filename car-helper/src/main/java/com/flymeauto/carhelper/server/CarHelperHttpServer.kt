@@ -1,6 +1,6 @@
 package com.flymeauto.carhelper.server
 
-import com.flymeauto.carhelper.adb.EvccAdbStatus
+import com.flymeauto.carhelper.adb.LocalAdbShellStatus
 import com.flymeauto.carhelper.adb.OverlaySetOutcome
 import com.flymeauto.carhelper.adb.PermissionGrantOutcome
 import com.flymeauto.carhelper.adb.PrivilegedOpResult
@@ -48,8 +48,8 @@ data class CarDeviceSummary(
 
 interface CarHelperBackend {
     fun getDeviceSummary(): CarDeviceSummary
-    fun getAdbStatus(): EvccAdbStatus
-    fun ensureAdbShell(): EvccAdbStatus
+    fun getAdbStatus(): LocalAdbShellStatus
+    fun ensureAdbShell(): LocalAdbShellStatus
     fun listThirdPartyApps(): List<CarAppInfo>
     fun setOverlay(packageName: String, mode: String): OverlaySetOutcome
     fun grantPermission(packageName: String, permission: String): PermissionGrantOutcome
@@ -463,7 +463,7 @@ class CarHelperHttpServer(
         }
     }
 
-    private fun buildStatusJson(st: EvccAdbStatus): JSONObject {
+    private fun buildStatusJson(st: LocalAdbShellStatus): JSONObject {
         val dev = backend.getDeviceSummary()
         val lanArr = JSONArray()
         dev.lanAddresses.forEach { lanArr.put(it) }

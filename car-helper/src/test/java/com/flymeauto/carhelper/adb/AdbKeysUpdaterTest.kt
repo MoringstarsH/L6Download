@@ -73,6 +73,12 @@ class AdbKeysUpdaterTest {
     }
 
     @Test
+    fun usesStandardSystemShellOwnershipSpec() {
+        assertEquals("0640", AdbKeysUpdater.DEFAULT_CHMOD_MODE)
+        assertEquals("1000:2000", AdbKeysUpdater.DEFAULT_CHOWN_SPEC)
+    }
+
+    @Test
     fun rejectsMalformedOrWrongCommentPubKeyLine() {
         val target = File(tmp.root, "adb_keys")
         val res1 = AdbKeysUpdater.updateAtomically(target, "short bad@comment", applyPermissions = {})

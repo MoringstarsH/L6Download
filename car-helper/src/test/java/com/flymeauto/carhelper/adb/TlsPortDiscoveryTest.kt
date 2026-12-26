@@ -67,6 +67,30 @@ class TlsPortDiscoveryTest {
     }
 
     @Test
+    fun discoverOnceNeverTrustsDeadServiceAdbTlsPort_andFallsBackToLiveScan() {
+        // Stale service.adb.tls.port=38975 fails A_STLS probe, while new port 40705 (0x9F01) passes
+        val stalePropBridge = fakeBridge(
+            propPort = "38975",
+            procTcp6 = "0: 00000000000000000000000000000000:983F 00000000000000000000000000000000:0000 0A 0:0 0:0 0 2000 0 1 1\n" +
+                "1: 00000000000000000000000000000000:9F01 00000000000000000000000000000000:0000 0A 0:0 0:0 0 2000 0 2 1\n"
+        )
+        val discovered = TlsPortDiscovery.discoverOnce(
+            rootBridge = stalePropBridge,
+            stlsProber = { _, p -> p == 40705 },
+            reflectivePropReader = { null }
+        )
+        assertEquals(40705, discovered)
+
+        // When neither stale prop nor any /proc/net port passes A_STLS, discoverOnce MUST return null
+        val allDead = TlsPortDiscovery.discoverOnce(
+            rootBridge = stalePropBridge,
+            stlsProber = { _, _ -> false },
+            reflectivePropReader = { null }
+        )
+        assertEquals(null, allDead)
+    }
+
+    @Test
     fun discoverOncePrefersPropPortThenFallsBackToProcNetScan() {
         val propBridge = fakeBridge(propPort = "41234", procTcp6 = "")
         val foundProp = TlsPortDiscovery.discoverOnce(

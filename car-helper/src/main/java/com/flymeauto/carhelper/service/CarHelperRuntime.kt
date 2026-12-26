@@ -6,8 +6,8 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 import com.flymeauto.carhelper.adb.AdbKeyMaterialStore
-import com.flymeauto.carhelper.adb.EvccAdbShellEngine
-import com.flymeauto.carhelper.adb.EvccAdbStatus
+import com.flymeauto.carhelper.adb.LocalAdbShellStatus
+import com.flymeauto.carhelper.adb.LocalTlsAdbShellEngine
 import com.flymeauto.carhelper.adb.OverlaySetOutcome
 import com.flymeauto.carhelper.adb.PermissionGrantOutcome
 import com.flymeauto.carhelper.adb.PrivilegedOpResult
@@ -39,7 +39,7 @@ data class CarHelperUiState(
     val lanAddresses: List<String> = emptyList(),
     val pairingCode: PairingCodeState = PairingCodeState("------", 0L, 0L),
     val pairedCount: Int = 0,
-    val adbStatus: EvccAdbStatus = EvccAdbStatus(),
+    val adbStatus: LocalAdbShellStatus = LocalAdbShellStatus(),
     val apps: List<CarAppInfo> = emptyList(),
     val busy: Boolean = false,
     val bootAutoStart: Boolean = false,
@@ -62,7 +62,7 @@ class CarHelperRuntime private constructor(
     )
     private val rootClient = RootServiceClient()
     private val keyStore = AdbKeyMaterialStore(appContext)
-    private val adbEngine = EvccAdbShellEngine(
+    private val adbEngine = LocalTlsAdbShellEngine(
         context = appContext,
         rootBridge = rootClient,
         keyStore = keyStore,
@@ -237,9 +237,9 @@ class CarHelperRuntime private constructor(
         )
     }
 
-    override fun getAdbStatus(): EvccAdbStatus = adbEngine.status()
+    override fun getAdbStatus(): LocalAdbShellStatus = adbEngine.status()
 
-    override fun ensureAdbShell(): EvccAdbStatus {
+    override fun ensureAdbShell(): LocalAdbShellStatus {
         val st = adbEngine.ensureConnected()
         refreshUiSnapshot()
         return st
@@ -356,7 +356,7 @@ class CarHelperRuntime private constructor(
         const val PREFS_NAME = "car_helper_prefs"
         const val KEY_SERVER_PORT = "server_port"
         const val KEY_BOOT_AUTO_START = "auto_start_on_boot"
-        const val PLUGIN_VERSION = "1.0.0"
+        const val PLUGIN_VERSION = "1.0.1"
         private const val MAX_LOG_LINES = 200
 
         @Volatile

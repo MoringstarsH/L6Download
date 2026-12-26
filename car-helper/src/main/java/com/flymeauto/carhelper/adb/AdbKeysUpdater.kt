@@ -18,12 +18,14 @@ data class AdbKeysUpdateResult(
  * 1. 严格校验公钥行格式（必须为 <base64> l6helper@adb）；
  * 2. 若原文件存在，先备份为 adb_keys.bak.<timestamp>；
  * 3. 过滤并去重所有旧的 l6helper@adb 行，保留其他已有信任公钥；
- * 4. 写入同目录临时文件 -> 设置 0640 / root:shell / restorecon -> 原子替换目标文件；
+ * 4. 写入同目录临时文件 -> 设置 0640 / system:shell (1000:2000) / restorecon -> 原子替换目标文件；
  * 5. 回读目标文件确认精确公钥行存在。
  */
 object AdbKeysUpdater {
     const val DEFAULT_ADB_KEYS_PATH = "/data/misc/adb/adb_keys"
     const val KEY_COMMENT = "l6helper@adb"
+    const val DEFAULT_CHMOD_MODE = "0640"
+    const val DEFAULT_CHOWN_SPEC = "1000:2000"
 
     fun updateAtomically(
         targetFile: File = File(DEFAULT_ADB_KEYS_PATH),
@@ -143,8 +145,8 @@ object AdbKeysUpdater {
 
     private fun defaultApplyPermissions(file: File) {
         val path = file.absolutePath
-        runBestEffort(listOf("/system/bin/chmod", "0640", path))
-        runBestEffort(listOf("/system/bin/chown", "0:2000", path))
+        runBestEffort(listOf("/system/bin/chmod", DEFAULT_CHMOD_MODE, path))
+        runBestEffort(listOf("/system/bin/chown", DEFAULT_CHOWN_SPEC, path))
         runBestEffort(listOf("/system/bin/restorecon", path))
     }
 

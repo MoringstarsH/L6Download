@@ -51,10 +51,19 @@ class AdbKeyMaterialStore(
                 val cf = CertificateFactory.getInstance("X.509")
                 val cert = certFile.inputStream().use { cf.generateCertificate(it) }
                 val pubLine = pubLineFile.readText(Charsets.UTF_8).trim()
-                if (pubLine.endsWith(" ${AdbKeysUpdater.KEY_COMMENT}")) {
+                val certPub = cert.publicKey as? RSAPublicKey
+                val expectedLine = certPub?.let {
+                    AndroidAdbPubKeyEncoder.encodeLine(it, AdbKeysUpdater.KEY_COMMENT)
+                }
+                if (expectedLine != null && pubLine == expectedLine) {
                     val mat = AdbIdentityMaterial(priv, cert, pubLine, isPersistent = true)
                     cached = mat
                     return mat
+                } else {
+                    // 证书公钥与 adb_keys 公钥行不一致时清除并重新生成同源密钥对
+                    privFile.delete()
+                    certFile.delete()
+                    pubLineFile.delete()
                 }
             } catch (_: Exception) {
                 privFile.delete()

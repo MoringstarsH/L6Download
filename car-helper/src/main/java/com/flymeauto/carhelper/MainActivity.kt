@@ -31,7 +31,7 @@ import kotlinx.coroutines.launch
 
 /**
  * 吉利银河 L6 车机端本地控制界面（适配 1440x1920 竖屏）：
- * - 状态总览卡片（RootService ::1:23 自举、EVCC 本机 ADB Shell、局域网 IP:端口、6 位配对码）；
+ * - 状态总览卡片（RootService ::1:23 自举、本机无线 ADB Shell、局域网 IP:端口、6 位配对码）；
  * - 一键初始化 / 重连本机 ADB Shell、刷新配对码、一键撤销已配对设备、配置端口与开机自启；
  * - 车机本地「应用悬浮窗权限」管理列表（实时开关 + 回读校验状态）。
  */
@@ -134,9 +134,9 @@ class MainActivity : AppCompatActivity() {
         val portText = adb.tlsPort?.let { "127.0.0.1:$it (TLS)" } ?: "未发现 TLS 端口"
         val uidText = adb.adbShellUid?.let { "uid=$it" } ?: "uid=未知"
         tvAdbStatus.text = if (adb.adbConnected) {
-            "● EVCC 本机 ADB Shell 已就绪 · $portText · $uidText"
+            "● 本机无线 ADB Shell 已就绪 · $portText · $uidText"
         } else {
-            "○ EVCC 本机 ADB Shell：${adb.stage} · $portText"
+            "○ 本机无线 ADB Shell：${adb.stage} · $portText"
         }
         tvAdbStatus.setTextColor(
             Color.parseColor(if (adb.adbConnected) "#0F766E" else "#B45309")

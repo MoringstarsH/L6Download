@@ -286,7 +286,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     fun ensureStartupBanner() {
         if (initializedBanner) return
         initializedBanner = true
-        coordinator.appendLog("L6Download 1.5.0 已就绪")
+        coordinator.appendLog("L6Download 1.5.1 已就绪")
         coordinator.appendLog("支持「车机插件（L6Helper，免远程 ADB）」「Telnet」与「无线 ADB」三通道。")
     }
 
@@ -367,7 +367,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
         coordinator.launchExclusive("正在与车机插件配对...", cancellable = true) { ctx ->
             ctx.log("========================================")
             ctx.log("[插件配对] 连接 ${LocalApkHttpServer.formatHostForUrl(cleanHost)}:$pluginPort 并校验 6 位配对码 ...")
-            val resp = carHelperClient.pair(cleanHost, pluginPort, pairingCode, "L6Download-1.5.0")
+            val resp = carHelperClient.pair(cleanHost, pluginPort, pairingCode, "L6Download-1.5.1")
             ctx.registerSecret(resp.token)
             try {
                 val pairing = CarHelperPairing(
@@ -425,10 +425,10 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
             coordinator.appendLog("[插件ADB] ❌ 尚未配对，请先完成 6 位配对码绑定。")
             return
         }
-        coordinator.launchExclusive("正在触发车机初始化 EVCC 本机 ADB Shell...", cancellable = true) { ctx ->
+        coordinator.launchExclusive("正在触发车机初始化本机无线 ADB Shell...", cancellable = true) { ctx ->
             ctx.registerSecret(pairing.token)
             try {
-                ctx.log("[插件ADB] 正在请求车机端执行 EVCC 本机 ADB Shell 初始化/刷新 ...")
+                ctx.log("[插件ADB] 正在请求车机端执行本机无线 ADB Shell 初始化/刷新 ...")
                 val st = carHelperClient.ensureAdbShell(cleanHost, pluginPort, pairing.token)
                 coordinator.updateCarHelperStatusText(st.toDisplaySummary())
                 ctx.log("[插件ADB] 车机最新状态：\n${st.toDisplaySummary()}")

@@ -17,7 +17,7 @@ data class LocalShellResult(
 )
 
 /**
- * 车机本机回环 Telnet 客户端（EVCC G733 自举机制）：
+ * 车机本机回环 Telnet 客户端（G733 本机自举机制）：
  * 真车已实测确认：
  * - ::1:23 免认证秒通并直接返回 uid=0(root)（busybox telnetd 监听 tcp6 :::23）；
  * - 127.0.0.1:23 会因 iptables 仅对 vt3 放行 IPv4:23 而超时失败。

@@ -708,7 +708,7 @@ class MainActivity : AppCompatActivity() {
                     tvCarHelperHint.text = "✅ 已配对车机插件（端口 ${pairing.port}），支持流式 SHA-256 校验安装与实时悬浮窗管理。"
                 } else {
                     tvHelperQuickSummary.text = "尚未配对 · 点击部署 L6Helper 插件并输入 6 位配对码"
-                    tvHelperMenuSummary.text = "安装与拉起车机端插件、配对及 EVCC 本机 ADB Shell"
+                    tvHelperMenuSummary.text = "安装与拉起车机端插件、配对及本机无线 ADB Shell"
                     tvHelperPairState.text = "当前未配对。首次使用请先通过下方 Telnet 安装并拉起车机插件，再输入车机屏幕 6 位配对码。"
                     tvCarHelperHint.text = "推荐通道（免远程 ADB）：尚未配对，请先点击下方按钮完成 6 位配对码绑定。"
                 }
