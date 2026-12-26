@@ -295,6 +295,7 @@ object RootServiceMain {
                     "/data/local/tmp/${apkFile.name}"
                 }
                 val needsCopy = tmpTarget != apkPath
+                var tmpCleaned = !needsCopy
                 try {
                     if (needsCopy) {
                         val cpRes = runExec(listOf("/system/bin/cp", apkPath, tmpTarget))
@@ -303,19 +304,108 @@ object RootServiceMain {
                         }
                         runExec(listOf("/system/bin/chmod", "0644", tmpTarget))
                     }
-                    // Flyme Auto 关键字防拦截形式
-                    val bypassCmd = "a=in; b=stall; /system/bin/pm \${a}\${b} --user 0 -r -t \"$tmpTarget\" 2>&1"
+                    // Flyme Auto 关键字防拦截形式，统一带 -g 仅授予基础运行时权限
+                    val bypassCmd = "a=in; b=stall; /system/bin/pm \${a}\${b} --user 0 -r -t -g \"$tmpTarget\" 2>&1"
                     val installRes = runExec(listOf("/system/bin/sh", "-c", bypassCmd))
+                    if (needsCopy) {
+                        runExec(listOf("/system/bin/rm", "-f", tmpTarget))
+                        tmpCleaned = !File(tmpTarget).exists()
+                    }
+                    val hasFailure = Regex("""(?im)(^|\s)Failure\b""").containsMatchIn(installRes.output)
+                    val hasSuccess = Regex("""(?im)^\s*Success\s*$""").containsMatchIn(installRes.output)
                     RootServiceResponse(
-                        ok = installRes.exitCode == 0 && installRes.output.contains("Success") && !installRes.output.contains("Failure"),
+                        ok = installRes.exitCode == 0 && hasSuccess && !hasFailure,
                         exitCode = installRes.exitCode,
-                        output = installRes.output
+                        output = installRes.output,
+                        data = mapOf("tmpCleanedUp" to tmpCleaned.toString())
                     )
                 } finally {
-                    if (needsCopy) {
+                    if (needsCopy && File(tmpTarget).exists()) {
                         runExec(listOf("/system/bin/rm", "-f", tmpTarget))
                     }
                 }
+            }
+
+            RootServiceProtocol.ACTION_SET_APPOP -> {
+                val pkg = params["packageName"].orEmpty()
+                val op = params["op"].orEmpty()
+                val mode = params["mode"].orEmpty()
+                if (!RootServiceProtocol.isValidPackageName(pkg) ||
+                    !RootServiceProtocol.isValidAppOp(op) ||
+                    !RootServiceProtocol.isValidOverlayMode(mode)
+                ) {
+                    return RootServiceResponse(ok = false, exitCode = 2, error = "appops 参数无效")
+                }
+                val curUser = runExec(listOf("/system/bin/am", "get-current-user")).output.trim()
+                if (curUser != "0") {
+                    return RootServiceResponse(ok = false, exitCode = 3, error = "当前用户为 $curUser，仅允许操作用户 0")
+                }
+                val setRes = runExec(listOf("/system/bin/appops", "set", "--user", "0", pkg, op, mode))
+                val after = runExec(listOf("/system/bin/appops", "get", "--user", "0", pkg, op)).output.trim()
+                RootServiceResponse(
+                    ok = setRes.exitCode == 0,
+                    exitCode = setRes.exitCode,
+                    output = setRes.output,
+                    error = if (setRes.exitCode == 0) null else "appops set 退出码 ${setRes.exitCode}: ${setRes.output}",
+                    data = mapOf("afterRaw" to after)
+                )
+            }
+
+            RootServiceProtocol.ACTION_GET_APPOP -> {
+                val pkg = params["packageName"].orEmpty()
+                val op = params["op"].orEmpty()
+                if (!RootServiceProtocol.isValidPackageName(pkg) || !RootServiceProtocol.isValidAppOp(op)) {
+                    return RootServiceResponse(ok = false, exitCode = 2, error = "appops 查询参数无效")
+                }
+                val res = runExec(listOf("/system/bin/appops", "get", "--user", "0", pkg, op))
+                RootServiceResponse(ok = res.exitCode == 0, exitCode = res.exitCode, output = res.output)
+            }
+
+            RootServiceProtocol.ACTION_DUMP_PACKAGE -> {
+                val pkg = params["packageName"].orEmpty()
+                if (!RootServiceProtocol.isValidPackageName(pkg)) {
+                    return RootServiceResponse(ok = false, exitCode = 2, error = "非法包名")
+                }
+                val res = runExec(listOf("/system/bin/dumpsys", "package", pkg))
+                RootServiceResponse(ok = res.exitCode == 0, exitCode = res.exitCode, output = res.output)
+            }
+
+            RootServiceProtocol.ACTION_ADD_BATTERY_WHITELIST -> {
+                val pkg = params["packageName"].orEmpty()
+                if (!RootServiceProtocol.isValidPackageName(pkg)) {
+                    return RootServiceResponse(ok = false, exitCode = 2, error = "非法包名")
+                }
+                var res = runExec(listOf("/system/bin/cmd", "deviceidle", "whitelist", "+$pkg"))
+                if (res.exitCode != 0) {
+                    res = runExec(listOf("/system/bin/dumpsys", "deviceidle", "whitelist", "+$pkg"))
+                }
+                RootServiceResponse(ok = res.exitCode == 0, exitCode = res.exitCode, output = res.output)
+            }
+
+            RootServiceProtocol.ACTION_GET_BATTERY_WHITELIST -> {
+                val res = runExec(listOf("/system/bin/dumpsys", "deviceidle", "whitelist"))
+                RootServiceResponse(ok = res.exitCode == 0, exitCode = res.exitCode, output = res.output)
+            }
+
+            RootServiceProtocol.ACTION_GET_SECURE_SETTING -> {
+                val key = params["key"].orEmpty()
+                if (!RootServiceProtocol.isValidSecureSettingKey(key)) {
+                    return RootServiceResponse(ok = false, exitCode = 2, error = "不允许读取该设置键")
+                }
+                val res = runExec(listOf("/system/bin/settings", "get", "secure", key))
+                RootServiceResponse(ok = res.exitCode == 0, exitCode = res.exitCode, output = res.output)
+            }
+
+            RootServiceProtocol.ACTION_PUT_SECURE_SETTING -> {
+                val key = params["key"].orEmpty()
+                val value = params["value"].orEmpty()
+                if (!RootServiceProtocol.isValidSecureSettingKey(key) ||
+                    !RootServiceProtocol.isValidSecureSettingValue(key, value)
+                ) {
+                    return RootServiceResponse(ok = false, exitCode = 2, error = "不允许写入该设置键值")
+                }
+                val res = runExec(listOf("/system/bin/settings", "put", "secure", key, value))
+                RootServiceResponse(ok = res.exitCode == 0, exitCode = res.exitCode, output = res.output)
             }
 
             RootServiceProtocol.ACTION_SHUTDOWN -> {

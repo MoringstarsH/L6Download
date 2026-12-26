@@ -10,8 +10,11 @@ import java.math.BigInteger
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.PrivateKey
+import java.security.SecureRandom
+import java.security.Signature
 import java.security.cert.Certificate
 import java.security.cert.CertificateFactory
+import java.security.interfaces.RSAPrivateKey
 import java.security.interfaces.RSAPublicKey
 import java.security.spec.PKCS8EncodedKeySpec
 import java.util.Date
@@ -55,12 +58,12 @@ class AdbKeyMaterialStore(
                 val expectedLine = certPub?.let {
                     AndroidAdbPubKeyEncoder.encodeLine(it, AdbKeysUpdater.KEY_COMMENT)
                 }
-                if (expectedLine != null && pubLine == expectedLine) {
+                if (expectedLine != null && pubLine == expectedLine && verifyRsaKeyPairMatch(priv, certPub)) {
                     val mat = AdbIdentityMaterial(priv, cert, pubLine, isPersistent = true)
                     cached = mat
                     return mat
                 } else {
-                    // 证书公钥与 adb_keys 公钥行不一致时清除并重新生成同源密钥对
+                    // 私钥、证书公钥或 adb_keys 公钥行不匹配时清除并重新生成同源密钥对
                     privFile.delete()
                     certFile.delete()
                     pubLineFile.delete()
@@ -111,6 +114,28 @@ class AdbKeyMaterialStore(
             file.setWritable(false, false)
             file.setWritable(true, true)
         } catch (_: Exception) {
+        }
+    }
+
+    companion object {
+        internal fun verifyRsaKeyPairMatch(privateKey: PrivateKey, publicKey: RSAPublicKey): Boolean {
+            return try {
+                val rsaPriv = privateKey as? RSAPrivateKey ?: return false
+                if (rsaPriv.modulus != publicKey.modulus) return false
+                val challenge = ByteArray(32)
+                SecureRandom().nextBytes(challenge)
+                val sig = Signature.getInstance("SHA256withRSA")
+                sig.initSign(rsaPriv)
+                sig.update(challenge)
+                val signatureBytes = sig.sign()
+
+                val verifier = Signature.getInstance("SHA256withRSA")
+                verifier.initVerify(publicKey)
+                verifier.update(challenge)
+                verifier.verify(signatureBytes)
+            } catch (_: Exception) {
+                false
+            }
         }
     }
 }

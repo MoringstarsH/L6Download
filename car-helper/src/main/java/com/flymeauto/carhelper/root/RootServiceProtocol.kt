@@ -18,6 +18,13 @@ object RootServiceProtocol {
     const val ACTION_SET_OVERLAY = "set_overlay"
     const val ACTION_GRANT_PERMISSION = "grant_permission"
     const val ACTION_INSTALL_APK = "install_apk"
+    const val ACTION_SET_APPOP = "set_appop"
+    const val ACTION_GET_APPOP = "get_appop"
+    const val ACTION_DUMP_PACKAGE = "dump_package"
+    const val ACTION_ADD_BATTERY_WHITELIST = "add_battery_whitelist"
+    const val ACTION_GET_BATTERY_WHITELIST = "get_battery_whitelist"
+    const val ACTION_GET_SECURE_SETTING = "get_secure_setting"
+    const val ACTION_PUT_SECURE_SETTING = "put_secure_setting"
     const val ACTION_SHUTDOWN = "shutdown"
 
     private val PACKAGE_REGEX = Regex("""^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$""")
@@ -26,6 +33,21 @@ object RootServiceProtocol {
     private val MANAGED_APK_PATH_REGEX = Regex(
         """^(?:/data/local/tmp|/data/(?:user/\d+|data)/com\.flymeauto\.carhelper/cache(?:/staging)?)/l6helper_[a-zA-Z0-9_-]{4,64}\.apk$"""
     )
+    private val ALLOWED_APPOPS = setOf(
+        "SYSTEM_ALERT_WINDOW",
+        "MANAGE_EXTERNAL_STORAGE",
+        "WRITE_SETTINGS",
+        "GET_USAGE_STATS",
+        "REQUEST_INSTALL_PACKAGES",
+        "POST_NOTIFICATION",
+        "SCHEDULE_EXACT_ALARM"
+    )
+    private val ALLOWED_SECURE_SETTING_KEYS = setOf(
+        "enabled_accessibility_services",
+        "accessibility_enabled",
+        "enabled_notification_listeners"
+    )
+    private val SAFE_SERVICE_LIST_REGEX = Regex("""^[a-zA-Z0-9._/$:]{1,4096}$""")
 
     /**
      * 严格校验 Unix 域套接字对端 UID：仅允许 root (uid 0) 或本应用相同 appId。
@@ -55,6 +77,17 @@ object RootServiceProtocol {
 
     fun isValidManagedApkPath(path: String): Boolean {
         return !path.contains("..") && MANAGED_APK_PATH_REGEX.matches(path)
+    }
+
+    fun isValidAppOp(op: String): Boolean = op in ALLOWED_APPOPS
+
+    fun isValidSecureSettingKey(key: String): Boolean = key in ALLOWED_SECURE_SETTING_KEYS
+
+    fun isValidSecureSettingValue(key: String, value: String): Boolean = when (key) {
+        "accessibility_enabled" -> value == "0" || value == "1"
+        "enabled_accessibility_services",
+        "enabled_notification_listeners" -> value.isNotBlank() && SAFE_SERVICE_LIST_REGEX.matches(value)
+        else -> false
     }
 
     fun encodeRequest(action: String, params: Map<String, String> = emptyMap()): String {
@@ -136,4 +169,18 @@ interface RootServiceBridge {
     fun setOverlay(packageName: String, mode: String): RootServiceResponse
     fun grantPermission(packageName: String, permission: String): RootServiceResponse
     fun installApk(managedApkPath: String): RootServiceResponse
+    fun setAppOp(packageName: String, op: String, mode: String): RootServiceResponse =
+        RootServiceResponse(ok = false, exitCode = -1, error = "not supported")
+    fun getAppOp(packageName: String, op: String): RootServiceResponse =
+        RootServiceResponse(ok = false, exitCode = -1, error = "not supported")
+    fun dumpPackage(packageName: String): RootServiceResponse =
+        RootServiceResponse(ok = false, exitCode = -1, error = "not supported")
+    fun addBatteryWhitelist(packageName: String): RootServiceResponse =
+        RootServiceResponse(ok = false, exitCode = -1, error = "not supported")
+    fun getBatteryWhitelist(): RootServiceResponse =
+        RootServiceResponse(ok = false, exitCode = -1, error = "not supported")
+    fun getSecureSetting(key: String): RootServiceResponse =
+        RootServiceResponse(ok = false, exitCode = -1, error = "not supported")
+    fun putSecureSetting(key: String, value: String): RootServiceResponse =
+        RootServiceResponse(ok = false, exitCode = -1, error = "not supported")
 }

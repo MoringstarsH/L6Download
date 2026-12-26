@@ -6,6 +6,7 @@ import com.flymeauto.carhelper.root.RootServiceResponse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import java.io.IOException
 import java.io.InputStream
@@ -400,6 +401,121 @@ class LocalTlsAdbShellEngineTest {
         assertEquals(0, status.adbShellUid)
         assertEquals(0, requestRootCalls)
         assertEquals(2, created.get())
+    }
+
+    @Test
+    fun p002_installCommandAvoidsInnerExit_parseMarkedShellResultRejectsMissingMarker() {
+        val cmd = LocalTlsAdbShellEngine.buildAdbInstallCommand("/data/local/tmp/l6helper_abc.apk", removeAfter = true)
+        assertTrue(cmd.contains("--user 0 -r -t -g"))
+        assertTrue(cmd.contains("(exit \$__pm_rc)"))
+        assertFalse("禁止在花括号内直接调用 exit 跳过外层 marker", cmd.contains("{ "))
+
+        val ok = LibAdbTlsTransport.parseMarkedShellResult("Success\n\n__l6rc_11223344_0\n", "__l6rc_11223344_")
+        assertEquals(0, ok.exitCode)
+        assertEquals("Success", ok.output)
+
+        val failRc = LibAdbTlsTransport.parseMarkedShellResult("Failure [INSTALL_FAILED_VERSION_DOWNGRADE]\n\n__l6rc_11223344_1\n", "__l6rc_11223344_")
+        assertEquals(1, failRc.exitCode)
+
+        try {
+            LibAdbTlsTransport.parseMarkedShellResult("Success without marker", "__l6rc_11223344_")
+            fail("缺失完整 marker 帧时绝不能默认返回 rc=0")
+        } catch (expected: IOException) {
+            assertTrue(expected.message.orEmpty().contains("缺少完整退出码帧"))
+        }
+    }
+
+    @Test
+    fun p002_dispatchedInstallTimeoutOrDisconnect_neverFallsBackToDuplicateRootInstall() {
+        val rootInstallCalls = AtomicInteger(0)
+        val fakeBridge = object : RootServiceBridge by fakeRootBridge() {
+            override fun installApk(managedApkPath: String): RootServiceResponse {
+                rootInstallCalls.incrementAndGet()
+                return RootServiceResponse(ok = true, exitCode = 0, output = "Success")
+            }
+        }
+
+        val engine = LocalTlsAdbShellEngine(
+            rootBootstrapper = { fakeBridge.ping() },
+            rootBridge = fakeBridge,
+            pubKeyLineProvider = { "A".repeat(400) + " l6helper@adb" },
+            hasPersistentKeyProvider = { true },
+            transportFactory = {
+                object : LocalAdbTransport {
+                    private var connected = false
+                    override fun isConnected() = connected
+                    override fun connect(host: String, port: Int, timeoutMs: Long): Boolean {
+                        connected = true
+                        return true
+                    }
+                    override fun shell(command: String, timeoutMs: Long): LocalShellResult {
+                        return when {
+                            command == "id -u" -> LocalShellResult(0, "0\n")
+                            command.startsWith("cp ") -> LocalShellResult(0, "")
+                            command.contains("/system/bin/pm") -> throw IOException("ADB shell 超时 (900000ms)")
+                            else -> LocalShellResult(0, "")
+                        }
+                    }
+                    override fun requestRoot(timeoutMs: Long) = ""
+                    override fun disconnect() { connected = false }
+                }
+            },
+            discoverTlsPort = { 41234 },
+            sleepFn = {}
+        )
+
+        assertTrue(engine.ensureConnected().adbConnected)
+        val res = engine.installManagedApk("/data/user/0/com.flymeauto.carhelper/cache/staging/l6helper_big258.apk")
+        assertFalse(res.ok)
+        assertTrue(res.dispatched)
+        assertTrue(res.uncertain)
+        assertEquals("已派发 pm install 后超时绝不能回退 RootService 重复安装", 0, rootInstallCalls.get())
+        assertEquals("安装超时待重连", engine.status().stage)
+    }
+
+    @Test
+    fun p002_preDispatchCopyFailure_fallsBackOnceToRootService() {
+        val rootInstallCalls = AtomicInteger(0)
+        val fakeBridge = object : RootServiceBridge by fakeRootBridge() {
+            override fun installApk(managedApkPath: String): RootServiceResponse {
+                rootInstallCalls.incrementAndGet()
+                return RootServiceResponse(ok = true, exitCode = 0, output = "Success", data = mapOf("tmpCleanedUp" to "true"))
+            }
+        }
+
+        val engine = LocalTlsAdbShellEngine(
+            rootBootstrapper = { fakeBridge.ping() },
+            rootBridge = fakeBridge,
+            pubKeyLineProvider = { "A".repeat(400) + " l6helper@adb" },
+            hasPersistentKeyProvider = { true },
+            transportFactory = {
+                object : LocalAdbTransport {
+                    private var connected = false
+                    override fun isConnected() = connected
+                    override fun connect(host: String, port: Int, timeoutMs: Long): Boolean {
+                        connected = true
+                        return true
+                    }
+                    override fun shell(command: String, timeoutMs: Long): LocalShellResult {
+                        return when {
+                            command == "id -u" -> LocalShellResult(0, "0\n")
+                            command.startsWith("cp ") -> LocalShellResult(1, "cp: permission denied")
+                            else -> LocalShellResult(0, "")
+                        }
+                    }
+                    override fun requestRoot(timeoutMs: Long) = ""
+                    override fun disconnect() { connected = false }
+                }
+            },
+            discoverTlsPort = { 41234 },
+            sleepFn = {}
+        )
+
+        assertTrue(engine.ensureConnected().adbConnected)
+        val res = engine.installManagedApk("/data/user/0/com.flymeauto.carhelper/cache/staging/l6helper_copyfail.apk")
+        assertTrue(res.ok)
+        assertEquals("root_service_fallback", res.via)
+        assertEquals(1, rootInstallCalls.get())
     }
 
     private fun fakeRootBridge(

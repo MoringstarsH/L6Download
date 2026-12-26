@@ -20,6 +20,18 @@ class RootServiceClient(
         return try {
             socket.connect(LocalSocketAddress(socketName, LocalSocketAddress.Namespace.ABSTRACT))
             socket.soTimeout = timeoutMs
+            val peerUid = try {
+                socket.peerCredentials.uid
+            } catch (_: Exception) {
+                -1
+            }
+            if (!isTrustedServerPeerUid(peerUid)) {
+                return RootServiceResponse(
+                    ok = false,
+                    exitCode = -1,
+                    error = "拒绝连接非 root 进程占用的 RootService 套接字 (peerUid=$peerUid)"
+                )
+            }
             val writer = BufferedWriter(OutputStreamWriter(socket.outputStream, Charsets.UTF_8))
             val reader = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8))
             writer.write(RootServiceProtocol.encodeRequest(action, params))
@@ -79,6 +91,40 @@ class RootServiceClient(
 
     override fun installApk(managedApkPath: String): RootServiceResponse =
         request(RootServiceProtocol.ACTION_INSTALL_APK, mapOf("apkPath" to managedApkPath))
+
+    override fun setAppOp(packageName: String, op: String, mode: String): RootServiceResponse =
+        request(
+            RootServiceProtocol.ACTION_SET_APPOP,
+            mapOf("packageName" to packageName, "op" to op, "mode" to mode)
+        )
+
+    override fun getAppOp(packageName: String, op: String): RootServiceResponse =
+        request(
+            RootServiceProtocol.ACTION_GET_APPOP,
+            mapOf("packageName" to packageName, "op" to op)
+        )
+
+    override fun dumpPackage(packageName: String): RootServiceResponse =
+        request(RootServiceProtocol.ACTION_DUMP_PACKAGE, mapOf("packageName" to packageName))
+
+    override fun addBatteryWhitelist(packageName: String): RootServiceResponse =
+        request(RootServiceProtocol.ACTION_ADD_BATTERY_WHITELIST, mapOf("packageName" to packageName))
+
+    override fun getBatteryWhitelist(): RootServiceResponse =
+        request(RootServiceProtocol.ACTION_GET_BATTERY_WHITELIST)
+
+    override fun getSecureSetting(key: String): RootServiceResponse =
+        request(RootServiceProtocol.ACTION_GET_SECURE_SETTING, mapOf("key" to key))
+
+    override fun putSecureSetting(key: String, value: String): RootServiceResponse =
+        request(
+            RootServiceProtocol.ACTION_PUT_SECURE_SETTING,
+            mapOf("key" to key, "value" to value)
+        )
+
+    companion object {
+        fun isTrustedServerPeerUid(peerUid: Int): Boolean = peerUid == 0
+    }
 }
 
 /**

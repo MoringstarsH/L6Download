@@ -3,6 +3,9 @@ package com.flymeauto.carhelper.adb
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import com.flymeauto.carhelper.install.AppPermissionGrantEngine
+import com.flymeauto.carhelper.install.InstallErrorTranslator
+import com.flymeauto.carhelper.install.PermissionCommandBridge
 import com.flymeauto.carhelper.root.LocalShellResult
 import com.flymeauto.carhelper.root.RootServiceBridge
 import com.flymeauto.carhelper.root.RootServiceProtocol
@@ -49,7 +52,11 @@ data class PrivilegedOpResult(
     val via: String, // "adb_shell" or "root_service_fallback"
     val exitCode: Int,
     val output: String,
-    val error: String? = null
+    val error: String? = null,
+    val dispatched: Boolean = true,
+    val uncertain: Boolean = false,
+    val installErrorCode: String? = null,
+    val tmpCleanedUp: Boolean = true
 )
 
 data class OverlaySetOutcome(
@@ -86,7 +93,7 @@ interface LocalAdbTransport {
     companion object {
         const val DEFAULT_CONNECT_TIMEOUT_MS = 10_000L
         const val DEFAULT_SHELL_TIMEOUT_MS = 10_000L
-        const val DEFAULT_INSTALL_TIMEOUT_MS = 180_000L
+        const val DEFAULT_INSTALL_TIMEOUT_MS = 900_000L
         const val DEFAULT_ROOT_TIMEOUT_MS = 8_000L
     }
 }
@@ -151,15 +158,7 @@ class LibAdbTlsTransport(
                         readShellOutput(inp, marker)
                     }
                 }
-                val lines = raw.replace("\r\n", "\n").lines()
-                val rcIdx = lines.indexOfLast { it.trim().startsWith(marker) }
-                if (rcIdx >= 0) {
-                    val rc = lines[rcIdx].trim().removePrefix(marker).toIntOrNull() ?: 0
-                    val body = lines.subList(0, rcIdx).joinToString("\n").trim()
-                    LocalShellResult(rc, body)
-                } else {
-                    LocalShellResult(0, raw.trim())
-                }
+                parseMarkedShellResult(raw, marker)
             }
         } catch (e: Exception) {
             // 超时或流异常时立即关闭底层连接，避免挂起 ESTABLISHED 套接字
@@ -269,6 +268,20 @@ class LibAdbTlsTransport(
                 }
             }
             return out.toString("UTF-8")
+        }
+
+        internal fun parseMarkedShellResult(raw: String, marker: String): LocalShellResult {
+            val normalized = raw.replace("\r\n", "\n")
+            val lines = normalized.lines()
+            val rcIdx = lines.indexOfLast { it.trim().startsWith(marker) }
+            if (rcIdx < 0) {
+                throw IOException("ADB shell 输出缺少完整退出码帧（可能发生提前 exit 或中途断流）")
+            }
+            val rcStr = lines[rcIdx].trim().removePrefix(marker)
+            val rc = rcStr.toIntOrNull()
+                ?: throw IOException("ADB shell 退出码帧格式损坏: '$rcStr'")
+            val body = lines.subList(0, rcIdx).joinToString("\n").trim()
+            return LocalShellResult(rc, body)
         }
 
         private fun hasShellMarker(raw: String, marker: String): Boolean =
@@ -716,7 +729,8 @@ class LocalTlsAdbShellEngine(
     @Synchronized
     fun runAdbShellIfConnected(
         command: String,
-        timeoutMs: Long = LocalAdbTransport.DEFAULT_SHELL_TIMEOUT_MS
+        timeoutMs: Long = LocalAdbTransport.DEFAULT_SHELL_TIMEOUT_MS,
+        markDisconnectedOnTimeout: Boolean = true
     ): LocalShellResult? {
         val t = activeTransport ?: return null
         if (!t.isConnected()) {
@@ -727,11 +741,26 @@ class LocalTlsAdbShellEngine(
             t.shell(command, timeoutMs)
         } catch (e: Exception) {
             val err = "本机 ADB Shell 执行异常: ${formatError(e)}"
+            val isTimeout = isTimeoutError(e)
             logWarn("[本机ADB] ⚠️ $err")
             discardActiveTransport()
-            updateStatus { it.copy(adbConnected = false, stage = "通道中断", lastError = err) }
+            if (isTimeout && !markDisconnectedOnTimeout) {
+                updateStatus { it.copy(stage = "安装超时待重连", lastError = err) }
+            } else {
+                updateStatus { it.copy(adbConnected = false, stage = "通道中断", lastError = err) }
+            }
             null
         }
+    }
+
+    private fun isTimeoutError(e: Throwable): Boolean {
+        var cur: Throwable? = e
+        while (cur != null) {
+            if (cur is TimeoutException) return true
+            if (cur.message?.contains("超时", ignoreCase = true) == true) return true
+            cur = cur.cause
+        }
+        return false
     }
 
     fun listThirdPartyPackages(): Pair<List<CarPackageEntry>, String> {
@@ -876,35 +905,239 @@ class LocalTlsAdbShellEngine(
         val fileName = managedApkPath.substringAfterLast('/')
         val tmpTarget = "/data/local/tmp/$fileName"
         val needsCopy = managedApkPath != tmpTarget
-        val adbCmd = if (needsCopy) {
-            "cp \"$managedApkPath\" \"$tmpTarget\" && chmod 0644 \"$tmpTarget\" && " +
-                "{ a=in; b=stall; /system/bin/pm \${a}\${b} --user 0 -r -t \"$tmpTarget\" 2>&1; rc=\$?; rm -f \"$tmpTarget\"; exit \$rc; }"
-        } else {
-            "a=in; b=stall; /system/bin/pm \${a}\${b} --user 0 -r -t \"$tmpTarget\" 2>&1"
-        }
-        val adbRes = runAdbShellIfConnected(adbCmd, LocalAdbTransport.DEFAULT_INSTALL_TIMEOUT_MS)
-        if (adbRes != null) {
-            val ok = adbRes.exitCode == 0 && adbRes.output.contains("Success") && !adbRes.output.contains("Failure")
-            return PrivilegedOpResult(
-                ok = ok,
-                via = "adb_shell",
-                exitCode = adbRes.exitCode,
-                output = adbRes.output,
-                error = if (ok) null else "pm install 未成功 (exit=${adbRes.exitCode})"
-            )
+
+        // 阶段 1：检查本机 ADB 通道并执行前置复制（此阶段失败属于 NOT_DISPATCHED，允许安全回退 RootService）
+        var adbReadyForInstall = false
+        synchronized(this) {
+            val t = activeTransport
+            if (t != null && t.isConnected()) {
+                if (needsCopy) {
+                    val copyRes = runAdbShellIfConnected(
+                        "cp \"$managedApkPath\" \"$tmpTarget\" && chmod 0644 \"$tmpTarget\"",
+                        timeoutMs = 60_000L
+                    )
+                    if (copyRes != null && copyRes.exitCode == 0) {
+                        adbReadyForInstall = true
+                    } else {
+                        logWarn("[本机ADB] 前置复制 APK 到 /data/local/tmp 未成功（NOT_DISPATCHED），准备清理并回退 RootService")
+                        runAdbShellIfConnected("rm -f \"$tmpTarget\"", timeoutMs = 5_000L)
+                    }
+                } else {
+                    adbReadyForInstall = true
+                }
+            }
         }
 
-        logInfo("[本机ADB] 本机 ADB TLS 不可用，降级走受控 RootService 执行 pm install")
+        // 阶段 2：通过本机 ADB Shell 派发 pm install（严禁在花括号内调用 exit $rc 跳过外层 marker！）
+        if (adbReadyForInstall) {
+            val installCmd = buildAdbInstallCommand(tmpTarget, needsCopy)
+            val adbResultOrErr: Pair<LocalShellResult?, Exception?> = synchronized(this) {
+                val t = activeTransport
+                if (t == null || !t.isConnected()) {
+                    discardActiveTransport()
+                    null to IOException("派发前本机 ADB 连接已断开")
+                } else {
+                    try {
+                        t.shell(installCmd, LocalAdbTransport.DEFAULT_INSTALL_TIMEOUT_MS) to null
+                    } catch (e: Exception) {
+                        val err = "本机 ADB Shell 安装异常: ${formatError(e)}"
+                        val isTimeout = isTimeoutError(e)
+                        logWarn("[本机ADB] ⚠️ $err")
+                        discardActiveTransport()
+                        if (isTimeout) {
+                            // 单条大包安装超时不把整个本机 ADB 通道标记为不可逆“通道中断”
+                            updateStatus { it.copy(stage = "安装超时待重连", lastError = err) }
+                        } else {
+                            updateStatus { it.copy(adbConnected = false, stage = "通道中断", lastError = err) }
+                        }
+                        null to e
+                    }
+                }
+            }
+
+            val adbRes = adbResultOrErr.first
+            val adbErr = adbResultOrErr.second
+            if (adbRes == null) {
+                // pm install 已派发但中途断流/超时（DISPATCHED_UNCERTAIN）：绝不允许二次回退 RootService 重复安装！
+                val detail = adbErr?.let { formatError(it) } ?: "连接中断或超时"
+                logWarn("[本机ADB] ⚠️ pm install 已派发但结果未确认（DISPATCHED_UNCERTAIN），禁止重复安装: $detail")
+                return PrivilegedOpResult(
+                    ok = false,
+                    via = "adb_shell",
+                    exitCode = -1,
+                    output = "",
+                    error = "安装命令已派发但中途断流或超时，结果未确认（为防止重复安装未重试），请在车机核实：$detail",
+                    dispatched = true,
+                    uncertain = true,
+                    tmpCleanedUp = false
+                )
+            }
+
+            val hasFailure = FAILURE_REGEX.containsMatchIn(adbRes.output)
+            val hasSuccess = SUCCESS_REGEX.containsMatchIn(adbRes.output)
+            val errorCode = InstallErrorTranslator.extractErrorCode(adbRes.output)
+            var tmpCleaned = true
+            if (needsCopy) {
+                val verifyRm = runAdbShellIfConnected(
+                    "if [ -e \"$tmpTarget\" ]; then rm -f \"$tmpTarget\"; fi; [ ! -e \"$tmpTarget\" ]",
+                    timeoutMs = 5_000L
+                )
+                tmpCleaned = verifyRm?.exitCode == 0
+            }
+
+            return when {
+                adbRes.exitCode == 0 && hasSuccess && !hasFailure -> {
+                    PrivilegedOpResult(
+                        ok = true,
+                        via = "adb_shell",
+                        exitCode = 0,
+                        output = adbRes.output,
+                        error = null,
+                        dispatched = true,
+                        uncertain = false,
+                        installErrorCode = null,
+                        tmpCleanedUp = tmpCleaned
+                    )
+                }
+                adbRes.exitCode != 0 || hasFailure -> {
+                    PrivilegedOpResult(
+                        ok = false,
+                        via = "adb_shell",
+                        exitCode = adbRes.exitCode,
+                        output = adbRes.output,
+                        error = InstallErrorTranslator.explain(errorCode, adbRes.output, adbRes.exitCode),
+                        dispatched = true,
+                        uncertain = false,
+                        installErrorCode = errorCode,
+                        tmpCleanedUp = tmpCleaned
+                    )
+                }
+                else -> {
+                    PrivilegedOpResult(
+                        ok = false,
+                        via = "adb_shell",
+                        exitCode = adbRes.exitCode,
+                        output = adbRes.output,
+                        error = "pm install 返回退出码 0 但缺少明确 Success/Failure 响应，结果未确认",
+                        dispatched = true,
+                        uncertain = true,
+                        installErrorCode = null,
+                        tmpCleanedUp = tmpCleaned
+                    )
+                }
+            }
+        }
+
+        // 仅 NOT_DISPATCHED 允许安全降级走受控 RootService 执行 pm install
+        logInfo("[本机ADB] 本机 ADB TLS 不可用（NOT_DISPATCHED），降级走受控 RootService 执行 pm install")
         val rootRes = rootBridge.installApk(managedApkPath)
-        val ok = rootRes.ok && rootRes.exitCode == 0 &&
-            rootRes.output.contains("Success") && !rootRes.output.contains("Failure")
+        val hasFailure = FAILURE_REGEX.containsMatchIn(rootRes.output)
+        val hasSuccess = SUCCESS_REGEX.containsMatchIn(rootRes.output)
+        val errorCode = InstallErrorTranslator.extractErrorCode(rootRes.output)
+        val ok = rootRes.ok && rootRes.exitCode == 0 && hasSuccess && !hasFailure
+        val tmpCleaned = rootRes.data["tmpCleanedUp"]?.toBooleanStrictOrNull() ?: true
         return PrivilegedOpResult(
             ok = ok,
             via = "root_service_fallback",
             exitCode = rootRes.exitCode,
             output = rootRes.output,
-            error = if (ok) null else (rootRes.error ?: "RootService pm install 失败")
+            error = if (ok) null else (rootRes.error ?: InstallErrorTranslator.explain(errorCode, rootRes.output, rootRes.exitCode)),
+            dispatched = true,
+            uncertain = false,
+            installErrorCode = if (ok) null else errorCode,
+            tmpCleanedUp = tmpCleaned
         )
+    }
+
+    fun asPermissionCommandBridge(): PermissionCommandBridge = object : PermissionCommandBridge {
+        override fun getCurrentUser(): String? {
+            val adb = runAdbShellIfConnected("am get-current-user")
+            if (adb != null && adb.exitCode == 0) return adb.output.trim()
+            val root = rootBridge.getDeviceInfo()
+            return root.data["currentUser"]?.takeIf { it.isNotBlank() }
+        }
+
+        override fun dumpPackage(packageName: String): String? {
+            if (!RootServiceProtocol.isValidPackageName(packageName)) return null
+            val adb = runAdbShellIfConnected("dumpsys package $packageName", timeoutMs = 15_000L)
+            if (adb != null && adb.exitCode == 0) return adb.output
+            val root = rootBridge.dumpPackage(packageName)
+            return if (root.ok) root.output else null
+        }
+
+        override fun grantRuntimeOrSpecialPermission(packageName: String, permission: String): Pair<Boolean, String> {
+            val outcome = grantPermission(packageName, permission)
+            return (outcome.ok && outcome.granted) to outcome.message
+        }
+
+        override fun setAndVerifyAppOp(packageName: String, op: String, mode: String): Pair<Boolean, String> {
+            if (!RootServiceProtocol.isValidPackageName(packageName) ||
+                !RootServiceProtocol.isValidAppOp(op) ||
+                !RootServiceProtocol.isValidOverlayMode(mode)
+            ) {
+                return false to "参数无效 ($op / $mode)"
+            }
+            val setRes = runAdbShellIfConnected("appops set --user 0 $packageName $op $mode")
+            if (setRes != null && setRes.exitCode == 0) {
+                val getRes = runAdbShellIfConnected("appops get --user 0 $packageName $op")
+                val actual = parseAppOpsMode(getRes?.output.orEmpty(), op) ?: "unknown"
+                val verified = actual == mode
+                return verified to if (verified) {
+                    "已通过本机 ADB Shell 设置 $op=$mode 并回读确认"
+                } else {
+                    "已执行 appops set $op，但回读为 $actual（预期 $mode）"
+                }
+            }
+            val rootRes = rootBridge.setAppOp(packageName, op, mode)
+            val actual = parseAppOpsMode(rootRes.data["afterRaw"].orEmpty(), op) ?: "unknown"
+            val verified = rootRes.ok && actual == mode
+            return verified to if (verified) {
+                "已通过受控 RootService 兜底设置 $op=$mode 并回读确认"
+            } else {
+                rootRes.error ?: "appops $op 回读不一致 ($actual != $mode)"
+            }
+        }
+
+        override fun addAndVerifyBatteryWhitelist(packageName: String): Pair<Boolean, String> {
+            if (!RootServiceProtocol.isValidPackageName(packageName)) return false to "非法包名"
+            val adbAdd = runAdbShellIfConnected("cmd deviceidle whitelist +$packageName || dumpsys deviceidle whitelist +$packageName")
+            if (adbAdd != null && adbAdd.exitCode == 0) {
+                val readback = runAdbShellIfConnected("dumpsys deviceidle whitelist")?.output.orEmpty()
+                val verified = AppPermissionGrantEngine.isBatteryWhitelisted(readback, packageName)
+                return verified to if (verified) {
+                    "已加入电池优化白名单并回读确认"
+                } else {
+                    "执行加入电池白名单后回读未找到 $packageName"
+                }
+            }
+            val rootAdd = rootBridge.addBatteryWhitelist(packageName)
+            val rootList = rootBridge.getBatteryWhitelist()
+            val verified = rootAdd.ok && AppPermissionGrantEngine.isBatteryWhitelisted(rootList.output, packageName)
+            return verified to if (verified) {
+                "已通过受控 RootService 加入电池优化白名单并回读确认"
+            } else {
+                rootAdd.error ?: "电池白名单加入或回读未通过"
+            }
+        }
+
+        override fun getSecureSetting(key: String): String? {
+            if (!RootServiceProtocol.isValidSecureSettingKey(key)) return null
+            val adb = runAdbShellIfConnected("settings get secure $key")
+            if (adb != null && adb.exitCode == 0) return adb.output.trim()
+            val root = rootBridge.getSecureSetting(key)
+            return if (root.ok) root.output.trim() else null
+        }
+
+        override fun putSecureSetting(key: String, value: String): Boolean {
+            if (!RootServiceProtocol.isValidSecureSettingKey(key) ||
+                !RootServiceProtocol.isValidSecureSettingValue(key, value)
+            ) {
+                return false
+            }
+            val adb = runAdbShellIfConnected("settings put secure $key \"$value\"")
+            if (adb != null && adb.exitCode == 0) return true
+            return rootBridge.putSecureSetting(key, value).ok
+        }
     }
 
     private fun safeSleep(ms: Long) {
@@ -955,7 +1188,16 @@ class LocalTlsAdbShellEngine(
         private val ANSI_CSI = Regex("""\u001B\[[0-9;?]*[ -/]*[@-~]""")
         private val PURE_DIGITS = Regex("""^\d+$""")
         private val PKG_UID_REGEX = Regex("""package:([a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z][a-zA-Z0-9_]*)+)\s+uid:(\d+)""")
-        private val APPOPS_REGEX = Regex("""(?m)^\s*(?:Uid mode:\s*)?SYSTEM_ALERT_WINDOW:\s*([a-z_]+)(?=;|\s|$)""")
+        private val FAILURE_REGEX = Regex("""(?im)(^|\s)Failure\b""")
+        private val SUCCESS_REGEX = Regex("""(?im)^\s*Success\s*$""")
+
+        internal fun buildAdbInstallCommand(tmpTarget: String, removeAfter: Boolean): String {
+            return if (removeAfter) {
+                "a=in; b=stall; /system/bin/pm \${a}\${b} --user 0 -r -t -g \"$tmpTarget\" 2>&1; __pm_rc=\$?; rm -f \"$tmpTarget\"; (exit \$__pm_rc)"
+            } else {
+                "a=in; b=stall; /system/bin/pm \${a}\${b} --user 0 -r -t -g \"$tmpTarget\" 2>&1"
+            }
+        }
 
         fun parseShellUid(raw: String): Int? {
             val clean = ANSI_CSI.replace(raw, "").replace("\r\n", "\n").replace('\r', '\n')
@@ -973,9 +1215,10 @@ class LocalTlsAdbShellEngine(
             }.distinct().sortedBy { it.packageName.lowercase() }.toList()
         }
 
-        fun parseAppOpsMode(raw: String): String? {
+        fun parseAppOpsMode(raw: String, opName: String = "SYSTEM_ALERT_WINDOW"): String? {
             val trimmed = raw.trim()
-            val modes = APPOPS_REGEX.findAll(trimmed).map { it.groupValues[1] }.distinct().toList()
+            val regex = Regex("""(?m)^\s*(?:Uid mode:\s*)?${Regex.escape(opName)}:\s*([a-z_]+)(?=;|\s|$)""")
+            val modes = regex.findAll(trimmed).map { it.groupValues[1] }.distinct().toList()
             return modes.singleOrNull() ?: when {
                 trimmed == "No operations." || trimmed.startsWith("No operations.\n") -> "default"
                 else -> null

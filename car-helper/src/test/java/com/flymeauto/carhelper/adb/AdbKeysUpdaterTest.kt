@@ -8,6 +8,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 import java.security.KeyPairGenerator
 import java.security.interfaces.RSAPublicKey
 
@@ -88,5 +89,53 @@ class AdbKeysUpdaterTest {
         val res2 = AdbKeysUpdater.updateAtomically(target, "A".repeat(400) + " evil@other", applyPermissions = {})
         assertFalse(res2.succeeded)
         assertFalse(target.exists())
+    }
+
+    @Test
+    fun p107_prunesBackupsToMaxFive_andPreservesOriginalWhenAtomicMoveFails() {
+        val target = File(tmp.root, "adb_keys")
+        target.writeText("AAAAB3ExistingKey user@pc\n", Charsets.UTF_8)
+
+        for (i in 1..8) {
+            val res = AdbKeysUpdater.updateAtomically(
+                targetFile = target,
+                pubkeyLine = generateValidPubKeyLine(),
+                timestampMs = 1700000000L + i,
+                applyPermissions = {}
+            )
+            assertTrue(res.succeeded)
+        }
+        val backups = tmp.root.listFiles()?.filter { it.name.startsWith("adb_keys.bak.") }.orEmpty()
+        assertTrue("最多保留 5 份旧备份，实际=${backups.size}", backups.size <= AdbKeysUpdater.MAX_BACKUP_COUNT)
+
+        val beforeContent = target.readText(Charsets.UTF_8)
+        val failed = AdbKeysUpdater.updateAtomically(
+            targetFile = target,
+            pubkeyLine = generateValidPubKeyLine(),
+            timestampMs = 1700000999L,
+            applyPermissions = {},
+            atomicReplacer = { _, _ -> throw IOException("simulated atomic move failure") }
+        )
+        assertFalse(failed.succeeded)
+        assertEquals("原子替换失败必须完整保留原文件内容", beforeContent, target.readText(Charsets.UTF_8))
+    }
+
+    @Test
+    fun p108_keyMaterialStoreRegeneratesWhenPrivateKeyAndCertPublicKeyMismatch() {
+        val dir = tmp.newFolder("adb_key_pair_check")
+        val store1 = AdbKeyMaterialStore(dir)
+        val first = store1.loadOrGenerate()
+
+        // 用另一套 RSA 私钥覆盖 pk8 文件，制造私钥与证书公钥不匹配
+        val otherKp = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+        File(dir, "l6helper_adb_key.pk8").writeBytes(otherKp.private.encoded)
+
+        val store2 = AdbKeyMaterialStore(dir)
+        val reloaded = store2.loadOrGenerate()
+        assertTrue(
+            "重载发现不匹配时应重新生成并满足同源签名校验",
+            AdbKeyMaterialStore.verifyRsaKeyPairMatch(reloaded.privateKey, reloaded.certificate.publicKey as RSAPublicKey)
+        )
+        assertFalse("应重新生成全新公钥行而非沿用失配旧证书", reloaded.adbPubKeyLine == first.adbPubKeyLine)
     }
 }

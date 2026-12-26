@@ -11,6 +11,9 @@ import com.flymeauto.carhelper.adb.LocalTlsAdbShellEngine
 import com.flymeauto.carhelper.adb.OverlaySetOutcome
 import com.flymeauto.carhelper.adb.PermissionGrantOutcome
 import com.flymeauto.carhelper.adb.PrivilegedOpResult
+import com.flymeauto.carhelper.install.ApkManifestInfo
+import com.flymeauto.carhelper.install.AppPermissionGrantEngine
+import com.flymeauto.carhelper.install.PermissionGrantReport
 import com.flymeauto.carhelper.root.RootServiceClient
 import com.flymeauto.carhelper.root.RootServiceStarter
 import com.flymeauto.carhelper.server.CarAppInfo
@@ -43,7 +46,8 @@ data class CarHelperUiState(
     val apps: List<CarAppInfo> = emptyList(),
     val busy: Boolean = false,
     val bootAutoStart: Boolean = false,
-    val logText: String = ""
+    val logText: String = "",
+    val logVersion: Long = 0L
 )
 
 /**
@@ -56,6 +60,8 @@ class CarHelperRuntime private constructor(
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val logLines = ArrayDeque<String>()
+    private var logCharCount = 0
+    private var logVersionSeq = 0L
 
     private val authManager = PairingAuthManager(
         storageFile = File(appContext.noBackupFilesDir, "paired_tokens.json")
@@ -195,10 +201,17 @@ class CarHelperRuntime private constructor(
         refreshUiSnapshot()
     }
 
-    fun revokeAllPairedDevices() {
-        val count = authManager.revokeAll()
-        appendLog("[配对] 已撤销全部 $count 台已配对设备并轮换配对码")
-        refreshUiSnapshot()
+    fun revokeAllPairedDevices(): Boolean {
+        return try {
+            val count = authManager.revokeAll()
+            appendLog("[配对] 已撤销全部 $count 台已配对设备并轮换配对码")
+            refreshUiSnapshot()
+            true
+        } catch (e: Exception) {
+            appendLog("[配对] ❌ 撤销配对写盘失败: ${e.message ?: e.javaClass.simpleName}")
+            refreshUiSnapshot()
+            false
+        }
     }
 
     fun refreshUiSnapshot() {
@@ -341,23 +354,48 @@ class CarHelperRuntime private constructor(
         return adbEngine.installManagedApk(stagedApkFile.absolutePath)
     }
 
+    override fun grantAllDeclaredPermissions(manifest: ApkManifestInfo): PermissionGrantReport {
+        val pm = appContext.packageManager
+        val engine = AppPermissionGrantEngine(
+            bridge = adbEngine.asPermissionCommandBridge(),
+            apiLevel = Build.VERSION.SDK_INT,
+            permissionExistsOnDevice = { perm ->
+                try {
+                    pm.getPermissionInfo(perm, 0) != null
+                } catch (_: PackageManager.NameNotFoundException) {
+                    false
+                } catch (_: Exception) {
+                    false
+                }
+            },
+            log = ::appendLog
+        )
+        return engine.grantAllDeclared(manifest)
+    }
+
     @Synchronized
     fun appendLog(msg: String) {
         val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
-        logLines.addLast("[$ts] $msg")
-        while (logLines.size > MAX_LOG_LINES) {
-            logLines.removeFirst()
+        val entry = "[$ts] $msg".take(MAX_SINGLE_LOG_LINE_CHARS)
+        logLines.addLast(entry)
+        logCharCount += entry.length + 1
+        while (logLines.size > MAX_LOG_LINES || (logCharCount > MAX_LOG_CHARS && logLines.size > 1)) {
+            val removed = logLines.removeFirst()
+            logCharCount = (logCharCount - removed.length - 1).coerceAtLeast(0)
         }
         val rendered = logLines.joinToString("\n")
-        _uiState.update { it.copy(logText = rendered) }
+        val nextVersion = ++logVersionSeq
+        _uiState.update { it.copy(logText = rendered, logVersion = nextVersion) }
     }
 
     companion object {
         const val PREFS_NAME = "car_helper_prefs"
         const val KEY_SERVER_PORT = "server_port"
         const val KEY_BOOT_AUTO_START = "auto_start_on_boot"
-        const val PLUGIN_VERSION = "1.0.2"
+        const val PLUGIN_VERSION = "1.1.0"
         private const val MAX_LOG_LINES = 200
+        private const val MAX_LOG_CHARS = 32_000
+        private const val MAX_SINGLE_LOG_LINE_CHARS = 1_500
 
         @Volatile
         private var instance: CarHelperRuntime? = null

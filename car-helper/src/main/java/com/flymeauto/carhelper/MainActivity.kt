@@ -22,6 +22,7 @@ import com.flymeauto.carhelper.service.CarHelperService
 import com.flymeauto.carhelper.service.CarHelperUiState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -61,6 +62,8 @@ class MainActivity : AppCompatActivity() {
 
     private var currentApps: List<CarAppInfo> = emptyList()
     private var suppressBootSwitch = false
+    private var lastLogVersion: Long = -1L
+    private var countdownJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -104,14 +107,24 @@ class MainActivity : AppCompatActivity() {
         uiScope.launch {
             runtime.uiState.collectLatest { st -> renderState(st) }
         }
+    }
 
-        // 每秒更新配对码倒计时与局域网地址状态
-        uiScope.launch {
+    override fun onStart() {
+        super.onStart()
+        runtime.refreshUiSnapshot()
+        countdownJob?.cancel()
+        countdownJob = uiScope.launch {
             while (isActive) {
                 delay(1_000L)
                 runtime.refreshUiSnapshot()
             }
         }
+    }
+
+    override fun onStop() {
+        countdownJob?.cancel()
+        countdownJob = null
+        super.onStop()
     }
 
     private fun renderState(st: CarHelperUiState) {
@@ -183,8 +196,10 @@ class MainActivity : AppCompatActivity() {
             renderAppList(st.apps, etAppFilter.text?.toString().orEmpty())
         }
 
-        tvLog.text = st.logText.ifBlank { "等待服务初始化..." }
-        scrollLog.post { scrollLog.fullScroll(View.FOCUS_DOWN) }
+        if (st.logVersion != lastLogVersion) {
+            lastLogVersion = st.logVersion
+            tvLog.text = st.logText.ifBlank { "等待服务初始化..." }
+        }
     }
 
     private fun renderAppList(apps: List<CarAppInfo>, query: String) {

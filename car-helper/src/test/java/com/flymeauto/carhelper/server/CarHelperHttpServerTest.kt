@@ -139,17 +139,43 @@ class CarHelperHttpServerTest {
             assertEquals(400, badInstall.first)
             assertEquals(0, installCount.get())
 
-            // 8. /install accepts matching SHA-256, installs, and cleans up staged file
+            // 8. /install accepts matching SHA-256, returns HTTP 202 with jobId, polls to SUCCEEDED and cleans up
             val goodInstall = httpRequest(
                 "POST",
                 "$base/api/v1/install",
                 token = token,
-                extraHeaders = mapOf("X-Apk-Sha256" to sha256(apkBytes), "X-Apk-Filename" to "good.apk"),
+                extraHeaders = mapOf(
+                    "X-Apk-Sha256" to sha256(apkBytes),
+                    "X-Apk-Filename" to "good.apk",
+                    "X-Grant-All-Permissions" to "false"
+                ),
                 body = apkBytes
             )
-            assertEquals(200, goodInstall.first)
+            assertEquals(202, goodInstall.first)
+            val enqueuedJson = JSONObject(goodInstall.second)
+            val jobId = enqueuedJson.getString("jobId")
+            assertTrue(jobId.startsWith("job_"))
+
+            // Job query endpoint enforces Bearer auth
+            assertEquals(401, httpRequest("GET", "$base/api/v1/install/jobs/$jobId").first)
+
+            var jobJson: JSONObject? = null
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline) {
+                val poll = httpRequest("GET", "$base/api/v1/install/jobs/$jobId", token = token)
+                assertEquals(200, poll.first)
+                val obj = JSONObject(poll.second)
+                val st = obj.getString("status")
+                if (st == "SUCCEEDED" || st == "FAILED" || st == "UNCERTAIN") {
+                    jobJson = obj
+                    break
+                }
+                Thread.sleep(25)
+            }
+            assertTrue("安装作业应在超时内达到终态", jobJson != null)
+            assertEquals("SUCCEEDED", jobJson!!.getString("status"))
             assertEquals(1, installCount.get())
-            assertTrue(JSONObject(goodInstall.second).getBoolean("cleanedUp"))
+            assertTrue(jobJson.getBoolean("cleanedUp"))
             assertTrue(staging.listFiles().orEmpty().isEmpty())
 
             // 9. Revoking all immediately invalidates token

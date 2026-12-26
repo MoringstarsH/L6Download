@@ -5,10 +5,12 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 
 class PairingAuthManagerTest {
 
@@ -73,5 +75,23 @@ class PairingAuthManagerTest {
         // 4th attempt within window must be rate limited
         val limited = mgr.attemptPair(mgr.getPairingCodeState().code, "Phone", "10.0.0.2")
         assertTrue(limited is PairAttemptResult.RateLimited)
+    }
+
+    @Test
+    fun p111_reportsDiskWriteErrorOnPairAndRevokeInsteadOfSwallowing() {
+        // 用目录冒充存储文件，触发必定写盘失败
+        val dirAsFile = tmp.newFolder("cannot_write_as_file")
+        val mgr = PairingAuthManager(dirAsFile)
+        val code = mgr.getPairingCodeState().code
+        val pairRes = mgr.attemptPair(code, "Phone", "10.0.0.2")
+        assertTrue("写盘失败时必须返回 StorageError", pairRes is PairAttemptResult.StorageError)
+        assertEquals("写盘失败后应回滚内存配对记录", 0, mgr.pairedCount())
+
+        try {
+            mgr.revokeAll()
+            fail("撤销配对写盘失败时必须抛出明确异常而非静默成功")
+        } catch (expected: IOException) {
+            assertTrue(expected.message.orEmpty().contains("写盘失败"))
+        }
     }
 }

@@ -3,6 +3,10 @@ package com.flymeauto.carhelper.server
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.SecureRandom
 import java.util.UUID
 
@@ -23,6 +27,7 @@ sealed class PairAttemptResult {
     data class Success(val record: PairedDeviceRecord) : PairAttemptResult()
     data class InvalidCode(val reason: String) : PairAttemptResult()
     data class RateLimited(val retryAfterSeconds: Long) : PairAttemptResult()
+    data class StorageError(val reason: String) : PairAttemptResult()
 }
 
 /**
@@ -110,7 +115,12 @@ class PairingAuthManager(
             pairedAtMs = now
         )
         devices.add(record)
-        saveToDisk()
+        try {
+            saveToDisk()
+        } catch (e: IOException) {
+            devices.remove(record)
+            return PairAttemptResult.StorageError("配对凭证写盘失败: ${e.message ?: e.javaClass.simpleName}")
+        }
         rotatePairingCodeLocked()
         return PairAttemptResult.Success(record)
     }
@@ -131,11 +141,19 @@ class PairingAuthManager(
     }
 
     @Synchronized
+    @Throws(IOException::class)
     fun revokeAll(): Int {
-        val count = devices.size
+        val snapshot = devices.toList()
+        val count = snapshot.size
         devices.clear()
+        try {
+            saveToDisk()
+        } catch (e: IOException) {
+            devices.clear()
+            devices.addAll(snapshot)
+            throw IOException("撤销配对写盘失败，原凭证仍保留: ${e.message}", e)
+        }
         failureTimestampsByIp.clear()
-        saveToDisk()
         rotatePairingCodeLocked()
         return count
     }
@@ -177,24 +195,55 @@ class PairingAuthManager(
         }
     }
 
+    @Throws(IOException::class)
     private fun saveToDisk() {
+        val parent = storageFile.parentFile
+        if (parent != null && !parent.exists() && !parent.mkdirs()) {
+            throw IOException("无法创建凭证目录: ${parent.absolutePath}")
+        }
+        if (storageFile.exists() && storageFile.isDirectory) {
+            throw IOException("凭证目标路径是目录，无法写入: ${storageFile.absolutePath}")
+        }
+        val arr = JSONArray()
+        for (rec in devices) {
+            val obj = JSONObject()
+            obj.put("deviceId", rec.deviceId)
+            obj.put("deviceName", rec.deviceName)
+            obj.put("token", rec.token)
+            obj.put("pairedAtMs", rec.pairedAtMs)
+            arr.put(obj)
+        }
+        val tmpFile = File(parent ?: File("."), "${storageFile.name}.tmp.${UUID.randomUUID().toString().take(8)}")
         try {
-            storageFile.parentFile?.mkdirs()
-            val arr = JSONArray()
-            for (rec in devices) {
-                val obj = JSONObject()
-                obj.put("deviceId", rec.deviceId)
-                obj.put("deviceName", rec.deviceName)
-                obj.put("token", rec.token)
-                obj.put("pairedAtMs", rec.pairedAtMs)
-                arr.put(obj)
+            tmpFile.writeText(arr.toString(), Charsets.UTF_8)
+            tmpFile.setReadable(false, false)
+            tmpFile.setReadable(true, true)
+            tmpFile.setWritable(false, false)
+            tmpFile.setWritable(true, true)
+            try {
+                Files.move(
+                    tmpFile.toPath(),
+                    storageFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(
+                    tmpFile.toPath(),
+                    storageFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING
+                )
             }
-            storageFile.writeText(arr.toString(), Charsets.UTF_8)
             storageFile.setReadable(false, false)
             storageFile.setReadable(true, true)
             storageFile.setWritable(false, false)
             storageFile.setWritable(true, true)
-        } catch (_: Exception) {
+        } catch (e: IOException) {
+            tmpFile.delete()
+            throw e
+        } catch (e: Exception) {
+            tmpFile.delete()
+            throw IOException(e.message ?: e.javaClass.simpleName, e)
         }
     }
 

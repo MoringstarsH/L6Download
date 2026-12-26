@@ -26,6 +26,12 @@ class RootServiceAuthAndProtocolTest {
         assertFalse(RootServiceProtocol.isPeerAllowed(otherAppUid, appUidUser0))
         assertFalse(RootServiceProtocol.isPeerAllowed(2000, appUidUser0))
         assertFalse(RootServiceProtocol.isPeerAllowed(-1, appUidUser0))
+
+        // P1-01: 客户端连上 @l6helper_rootsvc 后必须校验对端服务端为 uid == 0
+        assertTrue(RootServiceClient.isTrustedServerPeerUid(0))
+        assertFalse(RootServiceClient.isTrustedServerPeerUid(2000))
+        assertFalse(RootServiceClient.isTrustedServerPeerUid(10123))
+        assertFalse(RootServiceClient.isTrustedServerPeerUid(-1))
     }
 
     @Test

@@ -4,6 +4,10 @@ import com.flymeauto.carhelper.adb.LocalAdbShellStatus
 import com.flymeauto.carhelper.adb.OverlaySetOutcome
 import com.flymeauto.carhelper.adb.PermissionGrantOutcome
 import com.flymeauto.carhelper.adb.PrivilegedOpResult
+import com.flymeauto.carhelper.install.ApkManifestInfo
+import com.flymeauto.carhelper.install.EnqueueJobResult
+import com.flymeauto.carhelper.install.InstallJobManager
+import com.flymeauto.carhelper.install.PermissionGrantReport
 import com.flymeauto.carhelper.root.RootServiceProtocol
 import org.json.JSONArray
 import org.json.JSONObject
@@ -54,6 +58,13 @@ interface CarHelperBackend {
     fun setOverlay(packageName: String, mode: String): OverlaySetOutcome
     fun grantPermission(packageName: String, permission: String): PermissionGrantOutcome
     fun installApkFile(stagedApkFile: File): PrivilegedOpResult
+    fun grantAllDeclaredPermissions(manifest: ApkManifestInfo): PermissionGrantReport =
+        PermissionGrantReport(
+            packageName = manifest.packageName,
+            items = emptyList(),
+            needsAppRestartHint = false,
+            summary = "未启用扩展赋权引擎"
+        )
 }
 
 /**
@@ -71,7 +82,13 @@ class CarHelperHttpServer(
     private val localIpv6PrefixesProvider: () -> Set<String> = { LanAccessGuard.detectLocalIpv6Prefixes64() },
     private val allowLoopback: Boolean = true,
     private val onPairedStateChanged: () -> Unit = {},
-    private val log: (String) -> Unit = {}
+    private val log: (String) -> Unit = {},
+    private val minFreeSpaceMarginBytes: Long = DEFAULT_MIN_FREE_SPACE_MARGIN_BYTES,
+    private val installJobManager: InstallJobManager = InstallJobManager(
+        installRunner = { staged -> backend.installApkFile(staged) },
+        permissionGranter = { manifest -> backend.grantAllDeclaredPermissions(manifest) },
+        log = log
+    )
 ) : Closeable {
 
     @Volatile
@@ -249,6 +266,15 @@ class CarHelperHttpServer(
                                 .put("retryAfterSeconds", res.retryAfterSeconds)
                         )
                     }
+                    is PairAttemptResult.StorageError -> {
+                        log("[API] ❌ 配对凭证持久化失败 ($remoteIp): ${res.reason}")
+                        writeJson(
+                            out,
+                            500,
+                            "Internal Server Error",
+                            JSONObject().put("error", res.reason)
+                        )
+                    }
                 }
                 return
             }
@@ -347,6 +373,20 @@ class CarHelperHttpServer(
                     handleApkInstall(inp, headers, out, authed.deviceName)
                 }
 
+                method == "GET" && rawPath.startsWith("/api/v1/install/jobs/") -> {
+                    val jobId = rawPath.removePrefix("/api/v1/install/jobs/").trim()
+                    if (!InstallJobManager.isValidJobId(jobId)) {
+                        writeJson(out, 400, "Bad Request", JSONObject().put("error", "无效的 jobId"))
+                    } else {
+                        val snapshot = installJobManager.getJob(jobId)
+                        if (snapshot == null) {
+                            writeJson(out, 404, "Not Found", JSONObject().put("error", "未找到安装任务: $jobId"))
+                        } else {
+                            writeJson(out, 200, "OK", snapshot.toJson())
+                        }
+                    }
+                }
+
                 else -> {
                     writeJson(out, 404, "Not Found", JSONObject().put("error", "接口不存在: $method $rawPath"))
                 }
@@ -367,6 +407,7 @@ class CarHelperHttpServer(
         val contentLength = headers["content-length"]?.toLongOrNull() ?: -1L
         val expectedSha = headers["x-apk-sha256"]?.trim()?.lowercase().orEmpty()
         val fileName = headers["x-apk-filename"]?.trim()?.take(120).orEmpty()
+        val grantAllPermissions = headers["x-grant-all-permissions"]?.trim().equals("true", ignoreCase = true)
 
         if (contentLength <= 0L || contentLength > MAX_APK_UPLOAD_BYTES) {
             writeJson(out, 400, "Bad Request", JSONObject().put("error", "Content-Length 无效或超出 2GB 上限"))
@@ -376,15 +417,35 @@ class CarHelperHttpServer(
             writeJson(out, 400, "Bad Request", JSONObject().put("error", "缺少合法的 X-Apk-Sha256 (64位十六进制)"))
             return
         }
+        if (!installJobManager.canAcceptNewJob()) {
+            writeJson(out, 429, "Too Many Requests", JSONObject().put("error", "车机安装队列已满，请等待当前任务完成"))
+            return
+        }
 
         stagingDir.mkdirs()
+        val usable = stagingDir.usableSpace
+        val requiredSpace = contentLength + minFreeSpaceMarginBytes
+        if (usable > 0L && usable < requiredSpace) {
+            writeJson(
+                out,
+                507,
+                "Insufficient Storage",
+                JSONObject().put(
+                    "error",
+                    "车机可用存储空间不足（剩余 ${usable / (1024 * 1024)} MB，至少需要 ${requiredSpace / (1024 * 1024)} MB）"
+                )
+            )
+            return
+        }
+
         val taskId = UUID.randomUUID().toString().replace("-", "").take(10)
         val stagedFile = File(stagingDir, "l6helper_$taskId.apk")
         var bytesReceived = 0L
         var actualSha = ""
+        var handedOffToQueue = false
 
         try {
-            log("[API] 开始接收 APK 上传 (来自 $callerName, 文件=$fileName, 大小=$contentLength 字节)...")
+            log("[API] 开始接收 APK 上传 (来自 $callerName, 文件=$fileName, 大小=$contentLength 字节, 全量赋权=$grantAllPermissions)...")
             val digest = MessageDigest.getInstance("SHA-256")
             FileOutputStream(stagedFile).use { fos ->
                 val buf = ByteArray(64 * 1024)
@@ -436,28 +497,36 @@ class CarHelperHttpServer(
                 return
             }
 
-            log("[API] ✅ APK 上传与 SHA-256 校验通过，正在调用 pm install --user 0 -r -t ...")
-            val res = backend.installApkFile(stagedFile)
-            val cleaned = stagedFile.delete() || !stagedFile.exists()
-            val outcome = if (res.ok) "SUCCESS" else "FAILED"
-            log("[API] 安装结果: $outcome (via=${res.via}, rc=${res.exitCode}, cleaned=$cleaned)")
-            writeJson(
-                out,
-                if (res.ok) 200 else 500,
-                if (res.ok) "OK" else "Internal Server Error",
-                JSONObject()
-                    .put("ok", res.ok)
-                    .put("outcome", outcome)
-                    .put("exitCode", res.exitCode)
-                    .put("output", res.output)
-                    .put("error", res.error ?: "")
-                    .put("via", res.via)
-                    .put("sha256", actualSha)
-                    .put("bytesReceived", bytesReceived)
-                    .put("cleanedUp", cleaned)
-            )
+            log("[API] ✅ APK 上传与 SHA-256 校验通过，正在提交至车机串行安装队列 ...")
+            when (
+                val enqueued = installJobManager.enqueue(
+                    stagedFile = stagedFile,
+                    fileName = fileName,
+                    sha256 = actualSha,
+                    bytesReceived = bytesReceived,
+                    grantAllPermissions = grantAllPermissions,
+                    callerName = callerName
+                )
+            ) {
+                is EnqueueJobResult.Accepted -> {
+                    handedOffToQueue = true
+                    writeJson(out, 202, "Accepted", enqueued.job.toJson())
+                }
+                is EnqueueJobResult.Rejected -> {
+                    val reason = if (enqueued.httpStatus == 429) "Too Many Requests" else "Service Unavailable"
+                    writeJson(
+                        out,
+                        enqueued.httpStatus,
+                        reason,
+                        JSONObject()
+                            .put("ok", false)
+                            .put("error", enqueued.reason)
+                            .put("cleanedUp", true)
+                    )
+                }
+            }
         } finally {
-            if (stagedFile.exists()) {
+            if (!handedOffToQueue && stagedFile.exists()) {
                 stagedFile.delete()
             }
         }
@@ -570,6 +639,7 @@ class CarHelperHttpServer(
             Thread.currentThread().interrupt()
         }
         acceptThread = null
+        closeQuietly(installJobManager)
     }
 
     private fun closeQuietly(c: Closeable?) {
@@ -589,6 +659,7 @@ class CarHelperHttpServer(
         const val MAX_HEADER_BYTES = 16 * 1024
         const val MAX_JSON_BODY_BYTES = 64 * 1024L
         const val MAX_APK_UPLOAD_BYTES = 2L * 1024L * 1024L * 1024L
+        const val DEFAULT_MIN_FREE_SPACE_MARGIN_BYTES = 64L * 1024L * 1024L
         private val SHA256_REGEX = Regex("""^[0-9a-f]{64}$""")
     }
 }

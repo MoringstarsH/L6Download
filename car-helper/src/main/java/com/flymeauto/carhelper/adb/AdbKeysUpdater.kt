@@ -3,6 +3,9 @@ package com.flymeauto.carhelper.adb
 import com.flymeauto.carhelper.root.RootServiceProtocol
 import java.io.File
 import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
 
 data class AdbKeysUpdateResult(
@@ -26,12 +29,14 @@ object AdbKeysUpdater {
     const val KEY_COMMENT = "l6helper@adb"
     const val DEFAULT_CHMOD_MODE = "0640"
     const val DEFAULT_CHOWN_SPEC = "1000:2000"
+    const val MAX_BACKUP_COUNT = 5
 
     fun updateAtomically(
         targetFile: File = File(DEFAULT_ADB_KEYS_PATH),
         pubkeyLine: String,
         timestampMs: Long = System.currentTimeMillis(),
-        applyPermissions: (File) -> Unit = ::defaultApplyPermissions
+        applyPermissions: (File) -> Unit = ::defaultApplyPermissions,
+        atomicReplacer: (tempFile: File, targetFile: File) -> Unit = ::defaultSameDirAtomicReplace
     ): AdbKeysUpdateResult {
         val cleanLine = pubkeyLine.trim()
         if (!RootServiceProtocol.isValidAdbPubKeyLine(cleanLine)) {
@@ -78,6 +83,7 @@ object AdbKeysUpdater {
             backupFile = File(parentDir, "${targetFile.name}.bak.$timestampMs")
             try {
                 backupFile.writeText(originalText, Charsets.UTF_8)
+                pruneOldBackups(parentDir, targetFile.name, MAX_BACKUP_COUNT)
             } catch (e: IOException) {
                 return AdbKeysUpdateResult(
                     succeeded = false,
@@ -105,11 +111,7 @@ object AdbKeysUpdater {
         try {
             tempFile.writeText(finalContent, Charsets.UTF_8)
             applyPermissions(tempFile)
-            if (!tempFile.renameTo(targetFile)) {
-                // Fallback if cross-fs or Windows rename over existing target
-                targetFile.writeText(finalContent, Charsets.UTF_8)
-                tempFile.delete()
-            }
+            atomicReplacer(tempFile, targetFile)
             applyPermissions(targetFile)
         } catch (e: Exception) {
             tempFile.delete()
@@ -118,7 +120,7 @@ object AdbKeysUpdater {
                 backupPath = backupFile?.absolutePath,
                 removedOldEntries = removedCount,
                 verifiedReadback = false,
-                message = "写入 adb_keys 失败: ${e.message}"
+                message = "原子替换 adb_keys 失败（原文件已保留）: ${e.message}"
             )
         }
 
@@ -141,6 +143,44 @@ object AdbKeysUpdater {
                 "adb_keys 写入后回读校验失败"
             }
         )
+    }
+
+    private fun defaultSameDirAtomicReplace(tempFile: File, targetFile: File) {
+        val tempParent = tempFile.parentFile?.canonicalFile
+        val targetParent = targetFile.parentFile?.canonicalFile
+        if (tempParent == null || tempParent != targetParent) {
+            throw IOException("仅允许同目录原子替换")
+        }
+        try {
+            Files.move(
+                tempFile.toPath(),
+                targetFile.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE
+            )
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(
+                tempFile.toPath(),
+                targetFile.toPath(),
+                StandardCopyOption.REPLACE_EXISTING
+            )
+        }
+    }
+
+    internal fun pruneOldBackups(parentDir: File, baseName: String, maxBackups: Int = MAX_BACKUP_COUNT) {
+        val prefix = "$baseName.bak."
+        val backups = parentDir.listFiles()
+            ?.filter { it.isFile && it.name.startsWith(prefix) }
+            ?.sortedByDescending { it.name.removePrefix(prefix).toLongOrNull() ?: Long.MIN_VALUE }
+            ?: return
+        if (backups.size > maxBackups) {
+            backups.drop(maxBackups).forEach { old ->
+                try {
+                    old.delete()
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 
     private fun defaultApplyPermissions(file: File) {
