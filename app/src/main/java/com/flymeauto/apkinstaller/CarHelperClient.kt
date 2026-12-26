@@ -23,7 +23,8 @@ data class CarHelperHealth(
     val pluginVersion: String,
     val apiVersion: Int = 1,
     val serverIdentity: String = "",
-    val capabilities: CarHelperCapabilities = CarHelperCapabilities()
+    val capabilities: CarHelperCapabilities = CarHelperCapabilities(),
+    val ok: Boolean = false
 )
 
 data class CarHelperPairResponse(
@@ -145,7 +146,8 @@ open class CarHelperApiException(
 ) : IOException(message)
 
 class CarHelperIdentityMismatchException(
-    message: String
+    message: String,
+    val afterAccepted: Boolean = false
 ) : CarHelperApiException(409, message)
 
 /**
@@ -184,7 +186,8 @@ class CarHelperClient(
         val json = resp.json
         val caps = parseCapabilities(json)
         val identity = json.optString("serverIdentity", resp.serverIdentityHeader).trim()
-        if (json.has("error") || (resp.serverIdentityHeader.isNotBlank() &&
+        val okFlag = json.opt("ok") == true
+        if (!okFlag || json.has("error") || (resp.serverIdentityHeader.isNotBlank() &&
                 !resp.serverIdentityHeader.equals(identity, ignoreCase = true))) {
             throw CarHelperIdentityMismatchException("车机身份预检响应异常，已拒绝发送配对凭证")
         }
@@ -194,7 +197,8 @@ class CarHelperClient(
             pluginVersion = json.optString("pluginVersion", ""),
             apiVersion = json.optInt("apiVersion", caps.apiVersion),
             serverIdentity = identity,
-            capabilities = caps
+            capabilities = caps,
+            ok = okFlag
         )
     }
 
@@ -566,17 +570,21 @@ class CarHelperClient(
             conn.disconnect()
         }
 
-        verifyResponseIdentityHeader(pairing, serverIdentityHeader)
-
-        if (responseCode == 401 || responseCode == 403 || responseCode == 409 || responseCode == 429 || responseCode == 507) {
-            throw CarHelperApiException(responseCode, responseJson.optString("error", "请求被车机拒绝 (HTTP $responseCode)"))
-        }
-
-        // S14: 任何 HTTP 202 响应缺失合法 jobId 立即判异常/UNCERTAIN，严禁落入同步成功分支
+        // S14 / S13: HTTP 202 表示车机已受理入队，此后任何身份/字段异常都必须保留为 UNCERTAIN，绝不可误报为未进入安装
         if (responseCode == 202) {
-            val jobId = responseJson.optString("jobId", "").trim()
-            if (!JOB_ID_REGEX.matches(jobId)) {
-                val msg = "车机返回 HTTP 202 异步受理但缺失有效 jobId（requestId=$requestId），结果未确认，请先升级车机插件并在车机核实。"
+            val identityErr = try {
+                verifyResponseIdentityHeader(pairing, serverIdentityHeader)
+                val bodyIdentity = responseJson.optString("serverIdentity", "").trim()
+                if (bodyIdentity.isNotEmpty()) {
+                    verifyResponseIdentityHeader(pairing, bodyIdentity)
+                }
+                null
+            } catch (e: CarHelperIdentityMismatchException) {
+                onUnauthorized?.invoke()
+                e.message ?: "车机响应身份标识不匹配"
+            }
+            if (identityErr != null) {
+                val msg = "车机已返回 HTTP 202 受理入队，但响应身份校验异常（requestId=$requestId）：$identityErr。任务可能已入队，请在车机核实并重新配对。"
                 log("[插件] ⚠️ $msg")
                 return CarHelperInstallResult(
                     ok = false,
@@ -588,6 +596,39 @@ class CarHelperClient(
                     sha256 = sha256Hex,
                     bytesReceived = exactSize,
                     cleanedUp = false,
+                    jobId = responseJson.optString("jobId", "").trim().takeIf { JOB_ID_REGEX.matches(it) },
+                    uncertain = true
+                )
+            }
+            val jobId = responseJson.optString("jobId", "").trim()
+            val rawStatus202 = responseJson.optString("status", "").trim().uppercase()
+            val bodySha202 = responseJson.optString("sha256", "").trim()
+            val bodyBytes202 = if (responseJson.has("bytesReceived") && !responseJson.isNull("bytesReceived")) {
+                responseJson.optLong("bytesReceived", -1L)
+            } else {
+                null
+            }
+            val fieldAnomaly = when {
+                !JOB_ID_REGEX.matches(jobId) -> "缺失有效 jobId"
+                rawStatus202.isNotEmpty() && rawStatus202 !in VALID_JOB_STATUSES -> "status 字段异常 ($rawStatus202)"
+                bodySha202.isNotEmpty() && !bodySha202.equals(sha256Hex, ignoreCase = true) -> "回执摘要不匹配"
+                bodyBytes202 != null && bodyBytes202 != exactSize -> "回执字节数不匹配 ($bodyBytes202/$exactSize)"
+                else -> null
+            }
+            if (fieldAnomaly != null) {
+                val msg = "车机返回 HTTP 202 异步受理但响应字段异常（$fieldAnomaly, requestId=$requestId），结果未确认，请先升级车机插件并在车机核实。"
+                log("[插件] ⚠️ $msg")
+                return CarHelperInstallResult(
+                    ok = false,
+                    outcome = "UNCERTAIN",
+                    exitCode = -1,
+                    output = "",
+                    error = msg,
+                    via = "car_helper_queue",
+                    sha256 = sha256Hex,
+                    bytesReceived = exactSize,
+                    cleanedUp = false,
+                    jobId = jobId.takeIf { JOB_ID_REGEX.matches(it) },
                     uncertain = true
                 )
             }
@@ -609,6 +650,12 @@ class CarHelperClient(
                 onConnectionClosed = onConnectionClosed,
                 onUnauthorized = onUnauthorized
             )
+        }
+
+        verifyResponseIdentityHeader(pairing, serverIdentityHeader)
+
+        if (responseCode == 401 || responseCode == 403 || responseCode == 409 || responseCode == 429 || responseCode == 507) {
+            throw CarHelperApiException(responseCode, responseJson.optString("error", "请求被车机拒绝 (HTTP $responseCode)"))
         }
 
         // 兼容旧版同步响应（L6Helper 1.0.x）：仅允许 HTTP 200 且明确 outcome=SUCCESS/SUCCEEDED + ok=true
@@ -960,7 +1007,7 @@ class CarHelperClient(
     ) {
         val expectedIdentity = pairing.serverIdentity.ifBlank { CarHelperPairing.computeServerIdentity(pairing.carAndroidId) }
         val h = health(rawHost, port, onConnectionOpened, onConnectionClosed)
-        if (!h.serverIdentity.equals(expectedIdentity, ignoreCase = true)) {
+        if (!h.ok || !h.serverIdentity.equals(expectedIdentity, ignoreCase = true)) {
             throw CarHelperIdentityMismatchException(
                 "目标车机设备身份不匹配（已拒绝发送配对凭证），疑似更换了车机或同 IP 被其他设备占用，请重新配对"
             )
@@ -1066,6 +1113,9 @@ class CarHelperClient(
             val json = try {
                 JSONObject(text)
             } catch (_: Exception) {
+                if (code in 200..299) {
+                    throw CarHelperApiException(code, "车机返回非 JSON 响应 (HTTP $code): ${text.take(120)}")
+                }
                 JSONObject().put("error", text.ifBlank { "HTTP $code" })
             }
             if (code !in 200..299 && (!allowNon2xxJson || code == 401 || code == 403 || code == 429)) {

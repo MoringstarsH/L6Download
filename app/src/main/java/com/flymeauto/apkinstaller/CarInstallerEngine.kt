@@ -372,6 +372,17 @@ class CarInstallerEngine internal constructor(
             config.onUnauthorized?.invoke()
             val msg = e.message ?: "车机设备身份不匹配，已拒绝发送或继续使用旧配对凭证，请重新配对。"
             log("[插件] 🚫 $msg")
+            if (e.afterAccepted) {
+                return InstallExecutionResult(
+                    outcome = InstallOutcome.UNCERTAIN,
+                    stage = InstallStage.INSTALL,
+                    message = msg,
+                    remotePath = null,
+                    installInvoked = true,
+                    cleanupAttempted = false,
+                    cleanupSucceeded = null
+                )
+            }
             return InstallExecutionResult(
                 outcome = InstallOutcome.FAILED,
                 stage = InstallStage.CONNECT,

@@ -68,9 +68,13 @@ data class CarHelperPairing(
  * 持久化车机插件（L6Helper）配对凭证于 noBackupFilesDir（禁止云备份与换机迁移，0600 权限）。
  * S17: 写入采用同目录临时文件原子替换；clear() 严格校验删除结果，失败明确抛错并阻断继续复用旧凭证。
  */
-class CarHelperStore(
-    private val file: File
+class CarHelperStore internal constructor(
+    private val file: File,
+    private val renamer: (File, File) -> Boolean,
+    private val deleter: (File) -> Boolean
 ) {
+    constructor(file: File) : this(file, { src, dst -> src.renameTo(dst) }, { it.delete() })
+
     constructor(context: Context) : this(File(context.applicationContext.noBackupFilesDir, FILE_NAME))
 
     @Volatile
@@ -81,6 +85,10 @@ class CarHelperStore(
     @Synchronized
     fun load(): CarHelperPairing? {
         if (clearFailedBlocked) return null
+        return readFromDisk()
+    }
+
+    private fun readFromDisk(): CarHelperPairing? {
         if (!file.exists()) return null
         return try {
             val text = file.readText(Charsets.UTF_8)
@@ -117,17 +125,29 @@ class CarHelperStore(
         if (file.exists() && file.isDirectory) {
             throw IOException("配对凭证路径为目录，无法写入: ${file.absolutePath}")
         }
-        val effectiveIdentity = pairing.serverIdentity.ifBlank {
-            CarHelperPairing.computeServerIdentity(pairing.carAndroidId)
+        val normalizedHost = LocalApkHttpServer.normalizeHost(pairing.host)
+        val cleanAndroidId = pairing.carAndroidId.trim()
+        val effectiveIdentity = pairing.serverIdentity.trim().ifBlank {
+            CarHelperPairing.computeServerIdentity(cleanAndroidId)
         }
         val obj = JSONObject()
-            .put("host", LocalApkHttpServer.normalizeHost(pairing.host))
+            .put("host", normalizedHost)
             .put("port", pairing.port)
             .put("token", pairing.token)
             .put("deviceId", pairing.deviceId)
             .put("pairedAtMs", pairing.pairedAtMs)
-            .put("carAndroidId", pairing.carAndroidId)
+            .put("carAndroidId", cleanAndroidId)
             .put("serverIdentity", effectiveIdentity)
+
+        val expected = CarHelperPairing(
+            host = normalizedHost,
+            port = pairing.port,
+            token = pairing.token,
+            deviceId = pairing.deviceId,
+            pairedAtMs = pairing.pairedAtMs,
+            carAndroidId = cleanAndroidId,
+            serverIdentity = effectiveIdentity
+        )
 
         val tmpFile = File(parent ?: File("."), "${file.name}.tmp.${UUID.randomUUID().toString().take(8)}")
         try {
@@ -136,15 +156,36 @@ class CarHelperStore(
                 stream.write(obj.toString().toByteArray(Charsets.UTF_8))
                 stream.fd.sync()
             }
-            if (!tmpFile.renameTo(file)) throw IOException("原子替换配对凭证失败，旧凭证未更改")
+            if (!renamer(tmpFile, file)) throw IOException("原子替换配对凭证失败，旧凭证未更改")
             AdbIdentityStore.restrictPermissions(file)
+            if (tmpFile.exists() || !file.isFile || readFromDisk() != expected) {
+                throw IOException("配对凭证替换后回读校验失败")
+            }
             clearFailedBlocked = false
         } catch (e: IOException) {
-            tmpFile.delete()
+            val cleanupFailure = deleteTemporaryOrDescribe(tmpFile)
+            if (cleanupFailure != null) {
+                throw IOException("${e.message ?: "保存配对凭证失败"}；$cleanupFailure", e)
+            }
             throw e
         } catch (e: Exception) {
-            tmpFile.delete()
-            throw IOException("保存配对凭证失败: ${e.message ?: e.javaClass.simpleName}", e)
+            val cleanupFailure = deleteTemporaryOrDescribe(tmpFile)
+            val suffix = cleanupFailure?.let { "；$it" }.orEmpty()
+            throw IOException("保存配对凭证失败: ${e.message ?: e.javaClass.simpleName}$suffix", e)
+        }
+    }
+
+    private fun deleteTemporaryOrDescribe(tmpFile: File): String? {
+        if (!tmpFile.exists()) return null
+        val deleted = try {
+            deleter(tmpFile) && !tmpFile.exists()
+        } catch (_: Exception) {
+            false
+        }
+        return if (deleted && !tmpFile.exists()) {
+            null
+        } else {
+            "临时凭证文件删除失败（仍残留于 ${tmpFile.absolutePath}）"
         }
     }
 
@@ -156,7 +197,7 @@ class CarHelperStore(
             return
         }
         val deleted = try {
-            file.delete() && !file.exists()
+            deleter(file) && !file.exists()
         } catch (_: Exception) {
             false
         }

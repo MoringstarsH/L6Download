@@ -7,6 +7,7 @@ import android.os.Build
 import android.provider.Settings
 import com.flymeauto.carhelper.BuildConfig
 import com.flymeauto.carhelper.adb.AdbKeyMaterialStore
+import com.flymeauto.carhelper.adb.AuthRevokedException
 import com.flymeauto.carhelper.adb.LocalAdbShellStatus
 import com.flymeauto.carhelper.adb.LocalTlsAdbShellEngine
 import com.flymeauto.carhelper.adb.OverlaySetOutcome
@@ -61,6 +62,7 @@ class CarHelperRuntime private constructor(
 
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val logLock = Any()
     private val logLines = ArrayDeque<String>()
     private var logCharCount = 0
     private var logVersionSeq = 0L
@@ -85,7 +87,11 @@ class CarHelperRuntime private constructor(
         isAuthValid = { pairingId, epoch ->
             pairingId.isBlank() || authManager.isPairingActive(pairingId, epoch)
         },
-        log = ::appendLog
+        log = ::appendLog,
+        authEpochFilePath = authManager.revocationEpochFile.absolutePath,
+        installRunnerWithEpoch = { staged, check, epoch, epochFile ->
+            installApkFile(staged, check, epoch, epochFile)
+        }
     )
 
     @Volatile
@@ -274,8 +280,10 @@ class CarHelperRuntime private constructor(
 
     override fun getAdbStatus(): LocalAdbShellStatus = adbEngine.status()
 
-    override fun ensureAdbShell(): LocalAdbShellStatus {
-        val st = adbEngine.ensureConnected()
+    override fun ensureAdbShell(): LocalAdbShellStatus = ensureAdbShell { true }
+
+    override fun ensureAdbShell(checkAuthStillValid: () -> Boolean): LocalAdbShellStatus {
+        val st = adbEngine.ensureConnected(checkAuthStillValid)
         refreshUiSnapshot()
         return st
     }
@@ -364,11 +372,28 @@ class CarHelperRuntime private constructor(
         )
     }
 
-    override fun setOverlay(packageName: String, mode: String): OverlaySetOutcome {
-        return adbEngine.setOverlay(packageName, mode)
+    override fun setOverlay(packageName: String, mode: String): OverlaySetOutcome =
+        setOverlay(packageName, mode) { true }
+
+    override fun setOverlay(
+        packageName: String,
+        mode: String,
+        checkAuthStillValid: () -> Boolean
+    ): OverlaySetOutcome {
+        return adbEngine.setOverlay(packageName, mode, checkAuthStillValid)
     }
 
-    override fun grantPermission(packageName: String, permission: String): PermissionGrantOutcome {
+    override fun grantPermission(packageName: String, permission: String): PermissionGrantOutcome =
+        grantPermission(packageName, permission) { true }
+
+    override fun grantPermission(
+        packageName: String,
+        permission: String,
+        checkAuthStillValid: () -> Boolean
+    ): PermissionGrantOutcome {
+        if (!checkAuthStillValid()) {
+            throw AuthRevokedException("配对凭证已撤销，已停止权限授予")
+        }
         // S21: 复用 AppPermissionGrantEngine 白名单、APK 实际 <uses-permission> 声明与 user 0 校验
         if (android.os.Process.myUid() / 100000 != 0) {
             return PermissionGrantOutcome(
@@ -380,7 +405,7 @@ class CarHelperRuntime private constructor(
                 message = "仅允许用户 0 执行权限授予"
             )
         }
-        val currentUser = adbEngine.asPermissionCommandBridge().getCurrentUser()
+        val currentUser = adbEngine.asPermissionCommandBridge(checkAuthStillValid).getCurrentUser()
         val pm = appContext.packageManager
         val declaredPermissions = try {
             val pkgInfo = pm.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS)
@@ -410,11 +435,27 @@ class CarHelperRuntime private constructor(
                 message = rejection
             )
         }
-        return adbEngine.grantPermission(packageName, permission)
+        if (!checkAuthStillValid()) {
+            throw AuthRevokedException("配对凭证已撤销，已停止权限授予")
+        }
+        return adbEngine.grantPermission(packageName, permission, checkAuthStillValid)
     }
 
-    override fun installApkFile(stagedApkFile: File, checkAuthStillValid: () -> Boolean): PrivilegedOpResult {
-        return adbEngine.installManagedApk(stagedApkFile.absolutePath, checkAuthStillValid)
+    override fun installApkFile(stagedApkFile: File, checkAuthStillValid: () -> Boolean): PrivilegedOpResult =
+        installApkFile(stagedApkFile, checkAuthStillValid, null, null)
+
+    override fun installApkFile(
+        stagedApkFile: File,
+        checkAuthStillValid: () -> Boolean,
+        expectedAuthEpoch: Long?,
+        authEpochFilePath: String?
+    ): PrivilegedOpResult {
+        return adbEngine.installManagedApk(
+            managedApkPath = stagedApkFile.absolutePath,
+            checkAuthStillValid = checkAuthStillValid,
+            expectedAuthEpoch = expectedAuthEpoch,
+            authEpochFilePath = authEpochFilePath
+        )
     }
 
     override fun grantAllDeclaredPermissions(manifest: ApkManifestInfo, checkAuthStillValid: () -> Boolean): PermissionGrantReport {
@@ -461,18 +502,18 @@ class CarHelperRuntime private constructor(
         return engine.grantAllDeclared(manifest)
     }
 
-    @Synchronized
     fun appendLog(msg: String) {
         val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
         val entry = "[$ts] $msg".take(MAX_SINGLE_LOG_LINE_CHARS)
-        logLines.addLast(entry)
-        logCharCount += entry.length + 1
-        while (logLines.size > MAX_LOG_LINES || (logCharCount > MAX_LOG_CHARS && logLines.size > 1)) {
-            val removed = logLines.removeFirst()
-            logCharCount = (logCharCount - removed.length - 1).coerceAtLeast(0)
+        val (rendered, nextVersion) = synchronized(logLock) {
+            logLines.addLast(entry)
+            logCharCount += entry.length + 1
+            while (logLines.size > MAX_LOG_LINES || (logCharCount > MAX_LOG_CHARS && logLines.size > 1)) {
+                val removed = logLines.removeFirst()
+                logCharCount = (logCharCount - removed.length - 1).coerceAtLeast(0)
+            }
+            logLines.joinToString("\n") to (++logVersionSeq)
         }
-        val rendered = logLines.joinToString("\n")
-        val nextVersion = ++logVersionSeq
         _uiState.update { it.copy(logText = rendered, logVersion = nextVersion) }
     }
 

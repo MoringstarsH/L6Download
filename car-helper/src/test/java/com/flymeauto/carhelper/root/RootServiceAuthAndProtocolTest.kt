@@ -1,5 +1,7 @@
 package com.flymeauto.carhelper.root
 
+import com.flymeauto.carhelper.server.PairAttemptResult
+import com.flymeauto.carhelper.server.PairingAuthManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -129,5 +131,130 @@ class RootServiceAuthAndProtocolTest {
         val enriched = RootServiceStarter.appendLogTailToError("等待 RootService 就绪超时", logFile)
         assertTrue(enriched.contains("等待 RootService 就绪超时"))
         assertTrue(enriched.contains("rootsvc.log: [RootServiceMain] Failed to bind abstract socket: Address already in use"))
+    }
+
+    @Test
+    fun s08_rootServiceInconclusiveOutputMarksFinishedFalseAndUncertainTrue() {
+        val emptyZero = RootServiceMain.buildInstallResponse(LocalShellResult(0, ""), tmpCleaned = true)
+        assertFalse(emptyZero.ok)
+        assertEquals("true", emptyZero.data["dispatched"])
+        assertEquals("false", emptyZero.data["finished"])
+        assertEquals("true", emptyZero.data["uncertain"])
+        assertTrue(RootServiceProtocol.installUncertain(emptyZero))
+
+        val killedNonZero = RootServiceMain.buildInstallResponse(LocalShellResult(137, "Killed"), tmpCleaned = true)
+        assertFalse(killedNonZero.ok)
+        assertEquals("false", killedNonZero.data["finished"])
+        assertEquals("true", killedNonZero.data["uncertain"])
+        assertTrue(RootServiceProtocol.installUncertain(killedNonZero))
+
+        val explicitSuccess = RootServiceMain.buildInstallResponse(LocalShellResult(0, "Success"), tmpCleaned = true)
+        assertTrue(explicitSuccess.ok)
+        assertEquals("true", explicitSuccess.data["finished"])
+        assertEquals("false", explicitSuccess.data["uncertain"])
+        assertFalse(RootServiceProtocol.installUncertain(explicitSuccess))
+
+        val explicitFailure = RootServiceMain.buildInstallResponse(
+            LocalShellResult(1, "Failure [INSTALL_FAILED_VERSION_DOWNGRADE]"),
+            tmpCleaned = true
+        )
+        assertFalse(explicitFailure.ok)
+        assertEquals("true", explicitFailure.data["finished"])
+        assertEquals("false", explicitFailure.data["uncertain"])
+        assertFalse(RootServiceProtocol.installUncertain(explicitFailure))
+    }
+
+    @Test
+    fun s20_rootInstallChecksAuthEpochAfterCopyAndAbortsBeforePmInstall() {
+        assertTrue(RootServiceProtocol.isValidAuthEpochFilePath("/data/user/0/com.flymeauto.carhelper/no_backup/paired_tokens.revocation_epoch"))
+        assertTrue(RootServiceProtocol.isValidAuthEpochFilePath("/data/data/com.flymeauto.carhelper/no_backup/paired_tokens.revocation_epoch"))
+        assertFalse(RootServiceProtocol.isValidAuthEpochFilePath("/data/user/0/com.flymeauto.carhelper/no_backup/../paired_tokens.revocation_epoch"))
+        assertFalse(RootServiceProtocol.isValidAuthEpochFilePath("/data/local/tmp/paired_tokens.revocation_epoch"))
+
+        val authDir = tmp.newFolder("auth_s20")
+        val authMgr = PairingAuthManager(File(authDir, "paired_tokens.json"))
+        val code = authMgr.getPairingCodeState().code
+        assertTrue(authMgr.attemptPair(code, "Phone", "127.0.0.1") is PairAttemptResult.Success)
+        val epochBefore = authMgr.currentRevocationEpoch()
+
+        val stagingDir = tmp.newFolder("staging_s20")
+        val fakeTmpDir = tmp.newFolder("tmp_s20")
+        val stagedApk = File(stagingDir, "l6helper_root_s20.apk").apply { writeBytes(ByteArray(64) { 3 }) }
+        val tmpApk = File(fakeTmpDir, stagedApk.name)
+        val executedCmds = mutableListOf<List<String>>()
+
+        // 1. Revoke right after cp finishes, before pm install -> MUST abort, delete tmp, never run pm install!
+        val aborted = RootServiceMain.handleInstallApk(
+            params = mapOf(
+                "apkPath" to stagedApk.absolutePath,
+                "expectedAuthEpoch" to epochBefore.toString(),
+                "authEpochFile" to authMgr.revocationEpochFile.absolutePath
+            ),
+            exec = { cmd ->
+                executedCmds.add(cmd)
+                when (cmd.firstOrNull()) {
+                    "/system/bin/rm" -> {
+                        File(cmd.last()).delete()
+                        LocalShellResult(0, "")
+                    }
+                    "/system/bin/cp" -> {
+                        File(cmd[1]).copyTo(File(cmd[2]), overwrite = true)
+                        // Simulate user pressing "Revoke All" while APK copy was finishing
+                        authMgr.revokeAll()
+                        LocalShellResult(0, "")
+                    }
+                    "/system/bin/chmod" -> LocalShellResult(0, "")
+                    else -> LocalShellResult(0, "Success")
+                }
+            },
+            allowApkPath = { true },
+            allowAuthEpochFile = { true },
+            tmpDirPath = fakeTmpDir.absolutePath
+        )
+
+        assertFalse(aborted.ok)
+        assertEquals(401, aborted.exitCode)
+        assertEquals("false", aborted.data["dispatched"])
+        assertEquals("true", aborted.data["tmpCleanedUp"])
+        assertEquals("true", aborted.data["revoked"])
+        assertFalse("未派发前中止不应判为 UNCERTAIN", RootServiceProtocol.installUncertain(aborted))
+        assertFalse("撤销中止后 tmp 文件必须被真实删除", tmpApk.exists())
+        assertFalse("撤销后绝不能执行 pm install", executedCmds.any { it.firstOrNull() == "/system/bin/sh" })
+
+        // 2. When epoch matches, pm install proceeds normally
+        val epochNow = authMgr.currentRevocationEpoch()
+        executedCmds.clear()
+        val succeeded = RootServiceMain.handleInstallApk(
+            params = mapOf(
+                "apkPath" to stagedApk.absolutePath,
+                "expectedAuthEpoch" to epochNow.toString(),
+                "authEpochFile" to authMgr.revocationEpochFile.absolutePath
+            ),
+            exec = { cmd ->
+                executedCmds.add(cmd)
+                when (cmd.firstOrNull()) {
+                    "/system/bin/rm" -> {
+                        File(cmd.last()).delete()
+                        LocalShellResult(0, "")
+                    }
+                    "/system/bin/cp" -> {
+                        File(cmd[1]).copyTo(File(cmd[2]), overwrite = true)
+                        LocalShellResult(0, "")
+                    }
+                    "/system/bin/chmod" -> LocalShellResult(0, "")
+                    else -> LocalShellResult(0, "Success")
+                }
+            },
+            allowApkPath = { true },
+            allowAuthEpochFile = { true },
+            tmpDirPath = fakeTmpDir.absolutePath
+        )
+
+        assertTrue(succeeded.ok)
+        assertEquals("true", succeeded.data["dispatched"])
+        assertEquals("true", succeeded.data["finished"])
+        assertEquals("false", succeeded.data["uncertain"])
+        assertTrue(executedCmds.any { it.firstOrNull() == "/system/bin/sh" })
+        assertFalse(tmpApk.exists())
     }
 }

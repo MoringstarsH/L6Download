@@ -1,5 +1,6 @@
 package com.flymeauto.carhelper.server
 
+import com.flymeauto.carhelper.adb.AuthRevokedException
 import com.flymeauto.carhelper.adb.LocalAdbShellStatus
 import com.flymeauto.carhelper.adb.OverlaySetOutcome
 import com.flymeauto.carhelper.adb.PermissionGrantOutcome
@@ -56,10 +57,21 @@ interface CarHelperBackend {
     fun getDeviceSummary(): CarDeviceSummary
     fun getAdbStatus(): LocalAdbShellStatus
     fun ensureAdbShell(): LocalAdbShellStatus
+    fun ensureAdbShell(checkAuthStillValid: () -> Boolean): LocalAdbShellStatus = ensureAdbShell()
     fun listThirdPartyApps(): List<CarAppInfo>
     fun setOverlay(packageName: String, mode: String): OverlaySetOutcome
+    fun setOverlay(packageName: String, mode: String, checkAuthStillValid: () -> Boolean): OverlaySetOutcome =
+        setOverlay(packageName, mode)
     fun grantPermission(packageName: String, permission: String): PermissionGrantOutcome
+    fun grantPermission(packageName: String, permission: String, checkAuthStillValid: () -> Boolean): PermissionGrantOutcome =
+        grantPermission(packageName, permission)
     fun installApkFile(stagedApkFile: File, checkAuthStillValid: () -> Boolean): PrivilegedOpResult
+    fun installApkFile(
+        stagedApkFile: File,
+        checkAuthStillValid: () -> Boolean,
+        expectedAuthEpoch: Long?,
+        authEpochFilePath: String?
+    ): PrivilegedOpResult = installApkFile(stagedApkFile, checkAuthStillValid)
     fun grantAllDeclaredPermissions(manifest: ApkManifestInfo, checkAuthStillValid: () -> Boolean): PermissionGrantReport =
         PermissionGrantReport(
             packageName = manifest.packageName,
@@ -93,7 +105,11 @@ class CarHelperHttpServer(
         isAuthValid = { pairingId, epoch ->
             pairingId.isBlank() || authManager.isPairingActive(pairingId, epoch)
         },
-        log = log
+        log = log,
+        authEpochFilePath = authManager.revocationEpochFile.absolutePath,
+        installRunnerWithEpoch = { staged, check, epoch, epochFile ->
+            backend.installApkFile(staged, check, epoch, epochFile)
+        }
     ),
     private val closeJobManagerOnClose: Boolean = true,
     private val spaceProvider: (File) -> Long = { it.usableSpace },
@@ -240,6 +256,7 @@ class CarHelperHttpServer(
             // 3. 路由：公开端点 (/health, /pair)
             if (method == "GET" && rawPath == "/api/v1/health") {
                 val body = JSONObject()
+                    .put("ok", true)
                     .put("service", SERVICE_ID)
                     .put("protocolVersion", PROTOCOL_VERSION)
                     .put("apiVersion", API_VERSION)
@@ -307,6 +324,7 @@ class CarHelperHttpServer(
                 return
             }
             val (authed, authEpoch) = authPair
+            val checkAuthStillValid: () -> Boolean = { authManager.isPairingActive(authed.deviceId, authEpoch) }
 
             when {
                 method == "GET" && rawPath == "/api/v1/status" -> {
@@ -314,8 +332,17 @@ class CarHelperHttpServer(
                 }
 
                 method == "POST" && rawPath == "/api/v1/adb-shell/ensure" -> {
+                    if (!checkAuthStillValid()) {
+                        writeJson(out, 401, "Unauthorized", JSONObject().put("ok", false).put("error", "配对凭证已撤销，请重新配对"), serverIdentity)
+                        return
+                    }
                     log("[API] 收到手机端初始化/刷新本机 ADB Shell 请求 (by ${authed.deviceName})")
-                    val st = backend.ensureAdbShell()
+                    val st = try {
+                        backend.ensureAdbShell(checkAuthStillValid)
+                    } catch (e: AuthRevokedException) {
+                        writeJson(out, 401, "Unauthorized", JSONObject().put("ok", false).put("error", e.message ?: "配对凭证已撤销，请重新配对"), serverIdentity)
+                        return
+                    }
                     writeJson(out, 200, "OK", buildStatusJson(st), serverIdentity)
                 }
 
@@ -351,7 +378,16 @@ class CarHelperHttpServer(
                         writeJson(out, 400, "Bad Request", JSONObject().put("error", "packageName 或 mode(allow|default) 无效"), serverIdentity)
                         return
                     }
-                    val res = backend.setOverlay(pkg, mode)
+                    if (!checkAuthStillValid()) {
+                        writeJson(out, 401, "Unauthorized", JSONObject().put("ok", false).put("error", "配对凭证已撤销，请重新配对"), serverIdentity)
+                        return
+                    }
+                    val res = try {
+                        backend.setOverlay(pkg, mode, checkAuthStillValid)
+                    } catch (e: AuthRevokedException) {
+                        writeJson(out, 401, "Unauthorized", JSONObject().put("ok", false).put("error", e.message ?: "配对凭证已撤销，请重新配对"), serverIdentity)
+                        return
+                    }
                     val code = if (res.ok) 200 else 500
                     writeJson(
                         out,
@@ -395,7 +431,16 @@ class CarHelperHttpServer(
                         )
                         return
                     }
-                    val res = backend.grantPermission(pkg, perm)
+                    if (!checkAuthStillValid()) {
+                        writeJson(out, 401, "Unauthorized", JSONObject().put("ok", false).put("error", "配对凭证已撤销，请重新配对"), serverIdentity)
+                        return
+                    }
+                    val res = try {
+                        backend.grantPermission(pkg, perm, checkAuthStillValid)
+                    } catch (e: AuthRevokedException) {
+                        writeJson(out, 401, "Unauthorized", JSONObject().put("ok", false).put("error", e.message ?: "配对凭证已撤销，请重新配对"), serverIdentity)
+                        return
+                    }
                     val code = when {
                         res.ok -> 200
                         res.via == "policy_guard" -> 403

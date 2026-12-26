@@ -45,10 +45,15 @@ class PairingAuthManagerTest {
         assertEquals(1, reloaded.pairedCount())
         assertNotNull(reloaded.verifyAuthorizationHeader("Bearer ${record.token}"))
 
-        // Revoke all invalidates token
+        // Revoke all invalidates token and persists incremented revocationEpoch to disk
+        assertEquals(0L, reloaded.currentRevocationEpoch())
+        assertEquals("0", reloaded.revocationEpochFile.readText(Charsets.UTF_8).trim())
         assertEquals(1, reloaded.revokeAll())
         assertEquals(0, reloaded.pairedCount())
         assertNull(reloaded.verifyAuthorizationHeader("Bearer ${record.token}"))
+        assertEquals(1L, reloaded.currentRevocationEpoch())
+        assertEquals("1", reloaded.revocationEpochFile.readText(Charsets.UTF_8).trim())
+        assertEquals(1L, PairingAuthManager(store, clockMs = { now }).currentRevocationEpoch())
     }
 
     @Test

@@ -1,6 +1,8 @@
 package com.flymeauto.apkinstaller
 
 import com.flymeauto.shared.GrantSafety
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.net.ServerSocket
 import kotlin.concurrent.thread
 import org.junit.Assert.*
@@ -10,7 +12,9 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
+import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 
 class StageThreeRegressionTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -134,5 +138,274 @@ class StageThreeRegressionTest {
             assertTrue(File("$dir/src/main/java/com/flymeauto/$pkg/MainActivity.kt").readLines()
                 .any { "R.id.versionLabel" in it && "BuildConfig.VERSION_NAME" in it })
         }
+    }
+
+    @Test fun android11RestrictedRequestedPermissionsNormalizeStrictlyAndRejectArbitraryColon() {
+        val sha = "a".repeat(64)
+        val profile = ApkPermissionProfile(
+            packageName = "com.test.cam",
+            versionName = "1.0",
+            versionCode = 12L,
+            allRequestedPermissions = listOf(
+                RequestedApkPermission("android.permission.READ_EXTERNAL_STORAGE"),
+                RequestedApkPermission("android.permission.WRITE_EXTERNAL_STORAGE"),
+                RequestedApkPermission("android.permission.CAMERA")
+            )
+        )
+        fun verifyDump(requestedBlock: String): String? {
+            val dump = "Packages:\n  Package [com.test.cam] (abc):\n    versionCode=12 minSdk=24\n" +
+                "    requested permissions:\n$requestedBlock\n    User 0: installed=true"
+            return InstalledPackageVerifier.failure(profile, sha) { cmd ->
+                val output = when {
+                    cmd.startsWith("pm path") -> "package:/data/app/com.test.cam/base.apk"
+                    cmd.startsWith("getprop") -> "30"
+                    cmd.startsWith("dumpsys package") -> dump
+                    cmd.startsWith("sha256sum") -> "$sha  base.apk"
+                    else -> ""
+                }
+                ShellResult(0, output)
+            }
+        }
+
+        // Android 11 restricted=true / restricted=false suffixes must pass verification
+        assertNull(
+            verifyDump(
+                "      android.permission.READ_EXTERNAL_STORAGE: restricted=true\n" +
+                    "      android.permission.WRITE_EXTERNAL_STORAGE: restricted=false\n" +
+                    "      android.permission.CAMERA"
+            )
+        )
+
+        // Arbitrary or malformed colon suffixes must NEVER be truncated broadly
+        for (badLine in listOf(
+            "android.permission.READ_EXTERNAL_STORAGE: other=true",
+            "android.permission.READ_EXTERNAL_STORAGE: restricted=maybe",
+            "android.permission.READ_EXTERNAL_STORAGE: restricted=true extra",
+            "android.permission.READ_EXTERNAL_STORAGE:"
+        )) {
+            assertEquals(
+                "请求权限清单不符",
+                verifyDump(
+                    "      $badLine\n" +
+                        "      android.permission.WRITE_EXTERNAL_STORAGE\n" +
+                        "      android.permission.CAMERA"
+                )
+            )
+        }
+    }
+
+    @Test fun healthPreflightRequiresExplicitOkTrueAndValidJsonBeforeSendingBearer() {
+        val carId = "car-preflight-ok"
+        val identity = CarHelperPairing.computeServerIdentity(carId)
+        val badBodies = listOf(
+            JSONObject().put("service", "l6helper").put("serverIdentity", identity).toString(), // missing ok
+            JSONObject().put("ok", false).put("service", "l6helper").put("serverIdentity", identity).toString(),
+            JSONObject().put("ok", "true").put("service", "l6helper").put("serverIdentity", identity).toString(),
+            "<html>not json</html>"
+        )
+        for (bodyText in badBodies) {
+            val authorizations = CopyOnWriteArrayList<String>()
+            ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { server ->
+                val worker = thread {
+                    while (!server.isClosed) {
+                        val sock = try { server.accept() } catch (_: IOException) { break }
+                        sock.use { s ->
+                            val input = s.getInputStream().bufferedReader()
+                            input.readLine()
+                            while (true) {
+                                val h = input.readLine()?.takeIf { it.isNotEmpty() } ?: break
+                                if (h.startsWith("Authorization:", ignoreCase = true)) authorizations.add(h)
+                            }
+                            val bytes = bodyText.toByteArray(Charsets.UTF_8)
+                            s.getOutputStream().write(
+                                ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                                    "X-Car-Server-Identity: $identity\r\n" +
+                                    "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.ISO_8859_1)
+                            )
+                            s.getOutputStream().write(bytes)
+                            s.getOutputStream().flush()
+                        }
+                    }
+                }
+                try {
+                    val pairing = CarHelperPairing("127.0.0.1", server.localPort, "a".repeat(64), "phone", 1L, carId)
+                    assertThrows(CarHelperApiException::class.java) {
+                        CarHelperClient().status("127.0.0.1", server.localPort, pairing)
+                    }
+                    assertTrue("预检未明确 ok==true 时绝不能发送 Bearer 凭证", authorizations.isEmpty())
+                } finally {
+                    server.close()
+                    worker.join(1500)
+                }
+            }
+        }
+    }
+
+    @Test fun post202IdentityOrFieldAnomalyRemainsUncertainInClientAndEngine() {
+        val carId = "car-post202"
+        val goodIdentity = CarHelperPairing.computeServerIdentity(carId)
+        val wrongIdentity = CarHelperPairing.computeServerIdentity("other-car")
+        val apkBytes = ByteArray(1024) { (it % 199).toByte() }
+        val sha = MessageDigest.getInstance("SHA-256").digest(apkBytes).joinToString("") { "%02x".format(it) }
+
+        val scenarios = listOf(
+            // (responseIdentityHeader, bodyJson, expectUnauthorized)
+            Triple(
+                wrongIdentity,
+                JSONObject().put("jobId", "job_202mismatch").put("status", "QUEUED").put("sha256", sha).put("bytesReceived", apkBytes.size),
+                true
+            ),
+            Triple(
+                goodIdentity,
+                JSONObject().put("jobId", "job_202badsha").put("status", "QUEUED").put("sha256", "0".repeat(64)).put("bytesReceived", apkBytes.size),
+                false
+            ),
+            Triple(
+                goodIdentity,
+                JSONObject().put("jobId", "job_202badstat").put("status", "WEIRD_STATE").put("sha256", sha).put("bytesReceived", apkBytes.size),
+                false
+            )
+        )
+
+        for ((respIdHeader, body202, expectUnauth) in scenarios) {
+            val unauthCalled = AtomicBoolean(false)
+            ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { server ->
+                val serving = AtomicBoolean(true)
+                val worker = thread {
+                    while (serving.get()) {
+                        val sock = try { server.accept() } catch (_: IOException) { break }
+                        sock.use { s ->
+                            val inp = s.getInputStream()
+                            val sb = StringBuilder()
+                            fun readLine(): String? {
+                                sb.setLength(0)
+                                while (true) {
+                                    val b = inp.read()
+                                    if (b == -1) return if (sb.isEmpty()) null else sb.toString()
+                                    if (b == '\n'.code) break
+                                    if (b != '\r'.code) sb.append(b.toChar())
+                                }
+                                return sb.toString()
+                            }
+                            val reqLine = readLine() ?: return@use
+                            val path = reqLine.split(" ").getOrNull(1).orEmpty()
+                            var contentLen = 0
+                            while (true) {
+                                val h = readLine() ?: break
+                                if (h.isEmpty()) break
+                                if (h.lowercase().startsWith("content-length:")) {
+                                    contentLen = h.substringAfter(":").trim().toInt()
+                                }
+                            }
+                            var rem = contentLen
+                            val buf = ByteArray(1024)
+                            while (rem > 0) {
+                                val n = inp.read(buf, 0, minOf(buf.size, rem))
+                                if (n <= 0) break
+                                rem -= n
+                            }
+                            val (code, hdrId, payloadObj) = when (path) {
+                                "/api/v1/health" -> Triple(
+                                    200,
+                                    goodIdentity,
+                                    JSONObject().put("ok", true).put("service", "l6helper").put("serverIdentity", goodIdentity)
+                                )
+                                "/api/v1/status" -> Triple(
+                                    200,
+                                    goodIdentity,
+                                    JSONObject()
+                                        .put("androidId", carId)
+                                        .put("serverIdentity", goodIdentity)
+                                        .put("capabilities", JSONObject().put("asyncInstall", true))
+                                )
+                                else -> Triple(202, respIdHeader, body202)
+                            }
+                            val payload = payloadObj.toString().toByteArray(Charsets.UTF_8)
+                            s.getOutputStream().write(
+                                ("HTTP/1.1 $code OK\r\nContent-Type: application/json\r\n" +
+                                    "X-Car-Server-Identity: $hdrId\r\n" +
+                                    "Content-Length: ${payload.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.ISO_8859_1)
+                            )
+                            s.getOutputStream().write(payload)
+                            s.getOutputStream().flush()
+                        }
+                    }
+                }
+                try {
+                    val pairing = CarHelperPairing("127.0.0.1", server.localPort, "a".repeat(64), "phone", 1L, carId)
+                    val engine = CarInstallerEngine(
+                        openApkStream = { ByteArrayInputStream(apkBytes) },
+                        adbFactory = { _, _, _ -> error("unused") },
+                        telnetFactory = { _, _ -> error("unused") },
+                        httpServerFactory = { _, _, _, _, _ -> error("unused") },
+                        localIpResolver = { _, _ -> null to "" },
+                        log = {}
+                    )
+                    val result = engine.execute(
+                        InstallConfig(
+                            mode = ConnectionMode.CAR_HELPER,
+                            carIp = "127.0.0.1",
+                            carPort = server.localPort,
+                            phoneIp = "",
+                            httpPort = 8088,
+                            apkUri = null,
+                            apkName = "test.apk",
+                            apkSize = apkBytes.size.toLong(),
+                            userId = "0",
+                            cleanupAfterInstall = true,
+                            helperPairing = pairing,
+                            onUnauthorized = { unauthCalled.set(true) }
+                        )
+                    )
+                    assertEquals("HTTP 202 后异常必须保持 UNCERTAIN，绝不可误报为未进入安装", InstallOutcome.UNCERTAIN, result.outcome)
+                    assertTrue("HTTP 202 后必须标记 installInvoked=true", result.installInvoked)
+                    assertEquals(expectUnauth, unauthCalled.get())
+                } finally {
+                    serving.set(false)
+                    server.close()
+                    worker.join(1500)
+                }
+            }
+        }
+    }
+
+    @Test fun carHelperStoreDetectsDeleteFailureAndReadbackMismatch() {
+        val pairing = CarHelperPairing("127.0.0.1", 18623, "a".repeat(64), "dev_store", 100L, "car-store")
+
+        // 1. save() temp file cleanup failure when rename fails and temp still exists must be reported explicitly
+        val dir1 = tmp.newFolder("store_tmp_fail")
+        val target1 = File(dir1, "pair.json")
+        val store1 = CarHelperStore(target1, renamer = { _, _ -> false }, deleter = { false })
+        val saveErr = assertThrows(IOException::class.java) { store1.save(pairing) }
+        assertTrue("临时文件删除失败不可静默忽略: ${saveErr.message}", saveErr.message.orEmpty().contains("临时凭证文件删除失败"))
+        val leftovers = dir1.listFiles().orEmpty().filter { it.name.startsWith("pair.json.tmp.") }
+        assertEquals(1, leftovers.size)
+        leftovers.forEach { it.delete() }
+
+        // 2. save() readback mismatch after rename must throw explicit IOException
+        val dir2 = tmp.newFolder("store_readback_fail")
+        val target2 = File(dir2, "pair.json")
+        val store2 = CarHelperStore(
+            file = target2,
+            renamer = { src, dst ->
+                src.delete()
+                dst.writeText("{\"host\":\"127.0.0.1\",\"port\":18623,\"token\":\"${"z".repeat(64)}\",\"deviceId\":\"dev_store\"}")
+                true
+            },
+            deleter = { it.delete() }
+        )
+        val rbErr = assertThrows(IOException::class.java) { store2.save(pairing) }
+        assertTrue(rbErr.message.orEmpty().contains("回读校验失败"))
+
+        // 3. clear() when deleter returns true while file still exists must detect exists(), throw, and block reuse
+        val dir3 = tmp.newFolder("store_clear_lie")
+        val target3 = File(dir3, "pair.json")
+        CarHelperStore(target3).save(pairing)
+        assertTrue(target3.exists())
+        val lyingStore = CarHelperStore(target3, renamer = { s, d -> s.renameTo(d) }, deleter = { true })
+        val clearErr = assertThrows(IOException::class.java) { lyingStore.clear() }
+        assertTrue(clearErr.message.orEmpty().contains("清除旧配对凭证文件失败"))
+        assertTrue(lyingStore.isClearBlocked())
+        assertNull(lyingStore.load())
     }
 }

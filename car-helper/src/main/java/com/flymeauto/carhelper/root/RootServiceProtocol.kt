@@ -19,7 +19,8 @@ object RootServiceProtocol {
 
     fun installUncertain(response: RootServiceResponse): Boolean {
         if (response.data["dispatched"] == "false") return false
-        val failure = Regex("""(?im)^\s*Failure\b""").containsMatchIn(response.output)
+        if (response.data["uncertain"] == "true") return true
+        val failure = Regex("""(?im)(^|\s)Failure\b""").containsMatchIn(response.output)
         val success = Regex("""(?im)^\s*Success\s*$""").containsMatchIn(response.output)
         return !failure && !(response.ok && response.exitCode == 0 && success)
     }
@@ -49,6 +50,9 @@ object RootServiceProtocol {
     private val ADB_PUBKEY_LINE_REGEX = Regex("""^[A-Za-z0-9+/=]{200,1400} l6helper@adb$""")
     private val MANAGED_APK_PATH_REGEX = Regex(
         """^(?:/data/local/tmp|/data/(?:user/\d+|data)/com\.flymeauto\.carhelper/cache(?:/staging)?)/l6helper_[a-zA-Z0-9_-]{4,64}\.apk$"""
+    )
+    private val AUTH_EPOCH_FILE_PATH_REGEX = Regex(
+        """^/data/(?:user/0|data)/com\.flymeauto\.carhelper/no_backup/[a-zA-Z0-9._-]{1,64}\.revocation_epoch$"""
     )
     private val ALLOWED_APPOPS = setOf(
         "SYSTEM_ALERT_WINDOW",
@@ -92,6 +96,10 @@ object RootServiceProtocol {
 
     fun isValidManagedApkPath(path: String): Boolean {
         return !path.contains("..") && MANAGED_APK_PATH_REGEX.matches(path)
+    }
+
+    fun isValidAuthEpochFilePath(path: String): Boolean {
+        return !path.contains("..") && AUTH_EPOCH_FILE_PATH_REGEX.matches(path)
     }
 
     fun isValidAppOp(op: String): Boolean = op in ALLOWED_APPOPS
@@ -184,6 +192,11 @@ interface RootServiceBridge {
     fun setOverlay(packageName: String, mode: String): RootServiceResponse
     fun grantPermission(packageName: String, permission: String): RootServiceResponse
     fun installApk(managedApkPath: String): RootServiceResponse
+    fun installApk(
+        managedApkPath: String,
+        expectedAuthEpoch: Long?,
+        authEpochFilePath: String?
+    ): RootServiceResponse = installApk(managedApkPath)
     fun setAppOp(packageName: String, op: String, mode: String): RootServiceResponse =
         RootServiceResponse(ok = false, exitCode = -1, error = "not supported")
     fun getAppOp(packageName: String, op: String): RootServiceResponse =

@@ -3,6 +3,13 @@ package com.flymeauto.apkinstaller
 import com.flymeauto.shared.GrantSafety
 
 internal object InstalledPackageVerifier {
+    private val RESTRICTED_REQUESTED_PERMISSION = Regex("""^([A-Za-z0-9._]+): restricted=(true|false)$""")
+
+    internal fun normalizeRequestedPermissionLine(line: String): String {
+        val trimmed = line.trim()
+        return RESTRICTED_REQUESTED_PERMISSION.matchEntire(trimmed)?.groupValues?.get(1) ?: trimmed
+    }
+
     fun failure(profile: ApkPermissionProfile, sha: String, shell: (String) -> ShellResult): String? {
         val pkg = profile.packageName
         if (!Regex("[0-9a-fA-F]{64}").matches(sha)) return "快照摘要无效"
@@ -30,7 +37,9 @@ internal object InstalledPackageVerifier {
             .map { it.name }.toSet()
         val requested = block.indexOfFirst { it.trim() == "requested permissions:" }
         val actual = if (requested < 0) emptySet() else block.drop(requested + 1)
-            .takeWhile { indent(it) > indent(block[requested]) }.map { it.trim() }.toSet()
+            .takeWhile { indent(it) > indent(block[requested]) }
+            .map(::normalizeRequestedPermissionLine)
+            .toSet()
         if (actual != expected) return "请求权限清单不符"
 
         // Resolver tables omit services without intent filters. Query each explicit component instead.

@@ -31,7 +31,7 @@ class StageTwoHardeningTest {
     @get:Rule
     val tmp = TemporaryFolder()
 
-    private fun healthResponse() = JSONObject().put("serverIdentity", CarHelperPairing.computeServerIdentity("test-car"))
+    private fun healthResponse() = JSONObject().put("ok", true).put("serverIdentity", CarHelperPairing.computeServerIdentity("test-car"))
 
     private fun serveHealth(server: ServerSocket) {
         server.accept().use { socket ->
@@ -85,6 +85,7 @@ class StageTwoHardeningTest {
                         }
                         val json = if (path == "/api/v1/health") {
                             JSONObject()
+                                .put("ok", true)
                                 .put("service", "l6helper")
                                 .put("protocolVersion", 1)
                                 .put("apiVersion", 2)
@@ -648,6 +649,7 @@ class StageTwoHardeningTest {
                                 .put("protocolVersion", 1)
                         } else if (path == "/api/v1/health") {
                             200 to JSONObject()
+                                .put("ok", true)
                                 .put("service", "l6helper")
                                 .put("protocolVersion", 1)
                                 .put("serverIdentity", CarHelperPairing.computeServerIdentity("aid_1"))

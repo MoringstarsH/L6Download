@@ -287,61 +287,7 @@ object RootServiceMain {
                 )
             }
 
-            RootServiceProtocol.ACTION_INSTALL_APK -> {
-                val apkPath = params["apkPath"].orEmpty()
-                if (!RootServiceProtocol.isValidManagedApkPath(apkPath)) {
-                    return RootServiceResponse(ok = false, data = mapOf("dispatched" to "false"), exitCode = 2, error = "APK 路径不在受控目录范围内")
-                }
-                val apkFile = File(apkPath)
-                if (!apkFile.exists() || apkFile.length() <= 0L) {
-                    return RootServiceResponse(ok = false, data = mapOf("dispatched" to "false"), exitCode = 2, error = "临时 APK 文件不存在或为空")
-                }
-                val tmpTarget = if (apkPath.startsWith("/data/local/tmp/")) {
-                    apkPath
-                } else {
-                    "/data/local/tmp/${apkFile.name}"
-                }
-                val needsCopy = tmpTarget != apkPath
-                var tmpCleaned = !needsCopy
-                try {
-                    if (needsCopy) {
-                        // Remove a partial copy left by a pre-dispatch ADB disconnect.
-                        runExec(listOf("/system/bin/rm", "-f", tmpTarget))
-                        val cpRes = runExec(listOf("/system/bin/cp", apkPath, tmpTarget))
-                        if (cpRes.exitCode != 0) {
-                            runExec(listOf("/system/bin/rm", "-f", tmpTarget))
-                            val cleaned = !File(tmpTarget).exists()
-                            return RootServiceResponse(
-                                ok = false,
-                                data = mapOf("dispatched" to "false", "tmpCleanedUp" to cleaned.toString()),
-                                exitCode = cpRes.exitCode,
-                                error = "复制到 /data/local/tmp 失败: ${cpRes.output}"
-                            )
-                        }
-                        runExec(listOf("/system/bin/chmod", "0644", tmpTarget))
-                    }
-                    // Flyme Auto 关键字防拦截形式，统一带 -g 仅授予基础运行时权限
-                    val bypassCmd = "a=in; b=stall; /system/bin/pm \${a}\${b} --user 0 -r -t -g \"$tmpTarget\" 2>&1"
-                    val installRes = runExec(listOf("/system/bin/sh", "-c", bypassCmd))
-                    if (needsCopy) {
-                        runExec(listOf("/system/bin/rm", "-f", tmpTarget))
-                        tmpCleaned = !File(tmpTarget).exists()
-                    }
-                    val hasFailure = Regex("""(?im)(^|\s)Failure\b""").containsMatchIn(installRes.output)
-                    val hasSuccess = Regex("""(?im)^\s*Success\s*$""").containsMatchIn(installRes.output)
-                    RootServiceResponse(
-                        ok = installRes.exitCode == 0 && hasSuccess && !hasFailure,
-                        exitCode = installRes.exitCode,
-                        output = installRes.output,
-                        data = mapOf("tmpCleanedUp" to tmpCleaned.toString(), "dispatched" to "true",
-                            "finished" to (installRes.exitCode >= 0).toString())
-                    )
-                } finally {
-                    if (needsCopy && File(tmpTarget).exists()) {
-                        runExec(listOf("/system/bin/rm", "-f", tmpTarget))
-                    }
-                }
-            }
+            RootServiceProtocol.ACTION_INSTALL_APK -> handleInstallApk(params)
 
             RootServiceProtocol.ACTION_SET_APPOP -> {
                 val pkg = params["packageName"].orEmpty()
@@ -435,6 +381,126 @@ object RootServiceMain {
             }
 
             else -> RootServiceResponse(ok = false, exitCode = 404, error = "不支持的操作: $action")
+        }
+    }
+
+    internal fun handleInstallApk(
+        params: Map<String, String>,
+        exec: (List<String>) -> LocalShellResult = ::runExec,
+        allowApkPath: (String) -> Boolean = RootServiceProtocol::isValidManagedApkPath,
+        allowAuthEpochFile: (String) -> Boolean = RootServiceProtocol::isValidAuthEpochFilePath,
+        tmpDirPath: String = "/data/local/tmp"
+    ): RootServiceResponse {
+        val apkPath = params["apkPath"].orEmpty()
+        if (!allowApkPath(apkPath)) {
+            return RootServiceResponse(ok = false, data = mapOf("dispatched" to "false"), exitCode = 2, error = "APK 路径不在受控目录范围内")
+        }
+        val apkFile = File(apkPath)
+        if (!apkFile.exists() || apkFile.length() <= 0L) {
+            return RootServiceResponse(ok = false, data = mapOf("dispatched" to "false"), exitCode = 2, error = "临时 APK 文件不存在或为空")
+        }
+        val normalizedTmpDir = tmpDirPath.trimEnd('/')
+        val tmpTarget = if (apkPath.startsWith("$normalizedTmpDir/")) {
+            apkPath
+        } else {
+            "$normalizedTmpDir/${apkFile.name}"
+        }
+        val needsCopy = tmpTarget != apkPath
+        var tmpCleaned = !needsCopy
+        try {
+            if (needsCopy) {
+                // Remove a partial copy left by a pre-dispatch ADB disconnect.
+                exec(listOf("/system/bin/rm", "-f", tmpTarget))
+                val cpRes = exec(listOf("/system/bin/cp", apkPath, tmpTarget))
+                if (cpRes.exitCode != 0) {
+                    exec(listOf("/system/bin/rm", "-f", tmpTarget))
+                    val cleaned = !File(tmpTarget).exists()
+                    return RootServiceResponse(
+                        ok = false,
+                        data = mapOf("dispatched" to "false", "tmpCleanedUp" to cleaned.toString()),
+                        exitCode = cpRes.exitCode,
+                        error = "复制到 /data/local/tmp 失败: ${cpRes.output}"
+                    )
+                }
+                exec(listOf("/system/bin/chmod", "0644", tmpTarget))
+            }
+
+            // S20: 复制 staging 到 tmp 完成之后、真正执行 pm install 之前再做一次最终撤销代次确认
+            val expectedEpochStr = params["expectedAuthEpoch"].orEmpty()
+            val authEpochFile = params["authEpochFile"].orEmpty()
+            if (expectedEpochStr.isNotEmpty() || authEpochFile.isNotEmpty()) {
+                val expectedEpoch = expectedEpochStr.toLongOrNull()
+                if (expectedEpoch == null || expectedEpoch < 0L || !allowAuthEpochFile(authEpochFile)) {
+                    if (needsCopy) {
+                        exec(listOf("/system/bin/rm", "-f", tmpTarget))
+                        tmpCleaned = !File(tmpTarget).exists()
+                    }
+                    return RootServiceResponse(
+                        ok = false,
+                        exitCode = 401,
+                        data = mapOf("dispatched" to "false", "tmpCleanedUp" to tmpCleaned.toString()),
+                        error = "授权代次参数无效，已中止安装并清理临时文件"
+                    )
+                }
+                val currentEpoch = readAuthEpoch(File(authEpochFile))
+                if (currentEpoch == null || currentEpoch != expectedEpoch) {
+                    if (needsCopy) {
+                        exec(listOf("/system/bin/rm", "-f", tmpTarget))
+                        tmpCleaned = !File(tmpTarget).exists()
+                    }
+                    return RootServiceResponse(
+                        ok = false,
+                        exitCode = 401,
+                        data = mapOf(
+                            "dispatched" to "false",
+                            "tmpCleanedUp" to tmpCleaned.toString(),
+                            "revoked" to "true"
+                        ),
+                        error = "配对凭证已撤销（代次变更），已在派发 pm install 前中止安装并清理临时文件"
+                    )
+                }
+            }
+
+            // Flyme Auto 关键字防拦截形式，统一带 -g 仅授予基础运行时权限
+            val bypassCmd = "a=in; b=stall; /system/bin/pm \${a}\${b} --user 0 -r -t -g \"$tmpTarget\" 2>&1"
+            val installRes = exec(listOf("/system/bin/sh", "-c", bypassCmd))
+            if (needsCopy) {
+                exec(listOf("/system/bin/rm", "-f", tmpTarget))
+                tmpCleaned = !File(tmpTarget).exists()
+            }
+            return buildInstallResponse(installRes, tmpCleaned)
+        } finally {
+            if (needsCopy && File(tmpTarget).exists()) {
+                exec(listOf("/system/bin/rm", "-f", tmpTarget))
+            }
+        }
+    }
+
+    internal fun buildInstallResponse(installRes: LocalShellResult, tmpCleaned: Boolean): RootServiceResponse {
+        val hasFailure = Regex("""(?im)(^|\s)Failure\b""").containsMatchIn(installRes.output)
+        val hasSuccess = Regex("""(?im)^\s*Success\s*$""").containsMatchIn(installRes.output)
+        val ok = installRes.exitCode == 0 && hasSuccess && !hasFailure
+        val conclusive = installRes.exitCode >= 0 && (ok || hasFailure)
+        val uncertain = !conclusive
+        return RootServiceResponse(
+            ok = ok,
+            exitCode = installRes.exitCode,
+            output = installRes.output,
+            data = mapOf(
+                "tmpCleanedUp" to tmpCleaned.toString(),
+                "dispatched" to "true",
+                "finished" to conclusive.toString(),
+                "uncertain" to uncertain.toString()
+            )
+        )
+    }
+
+    internal fun readAuthEpoch(file: File): Long? {
+        return try {
+            if (!file.isFile) return null
+            file.readText(Charsets.UTF_8).trim().toLongOrNull()?.takeIf { it >= 0L }
+        } catch (_: Exception) {
+            null
         }
     }
 

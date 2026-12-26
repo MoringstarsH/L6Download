@@ -98,7 +98,20 @@ class RootServiceClient(
         )
 
     override fun installApk(managedApkPath: String): RootServiceResponse =
-        request(RootServiceProtocol.ACTION_INSTALL_APK, mapOf("apkPath" to managedApkPath))
+        installApk(managedApkPath, null, null)
+
+    override fun installApk(
+        managedApkPath: String,
+        expectedAuthEpoch: Long?,
+        authEpochFilePath: String?
+    ): RootServiceResponse {
+        val params = linkedMapOf("apkPath" to managedApkPath)
+        if (expectedAuthEpoch != null && !authEpochFilePath.isNullOrBlank()) {
+            params["expectedAuthEpoch"] = expectedAuthEpoch.toString()
+            params["authEpochFile"] = authEpochFilePath
+        }
+        return request(RootServiceProtocol.ACTION_INSTALL_APK, params)
+    }
 
     override fun setAppOp(packageName: String, op: String, mode: String): RootServiceResponse =
         request(

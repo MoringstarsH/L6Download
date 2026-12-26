@@ -418,6 +418,91 @@ class AppPermissionGrantAndQueueTest {
         }
     }
 
+    @Test fun s08_anyUncertainResultFreezesQueueEvenWhenMayStillBeRunningFalse() {
+        val calls = AtomicInteger()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        InstallJobManager(installRunner = { _, _ ->
+            calls.incrementAndGet()
+            entered.countDown()
+            release.await(3, TimeUnit.SECONDS)
+            PrivilegedOpResult(
+                ok = false,
+                via = "root_service_fallback",
+                exitCode = 0,
+                output = "",
+                uncertain = true,
+                mayStillBeRunning = false,
+                tmpCleanedUp = true
+            )
+        }, permissionGranter = { _, _ -> error("unexpected") }).use { manager ->
+            val sha = "a".repeat(64)
+            val one = (manager.enqueue(tmp.newFile("u1.apk"), "u1.apk", sha, 1, false, "test") as EnqueueJobResult.Accepted).job.jobId
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            val two = (manager.enqueue(tmp.newFile("u2.apk"), "u2.apk", sha, 1, false, "test") as EnqueueJobResult.Accepted).job.jobId
+            release.countDown()
+            assertEquals(InstallJobStatus.UNCERTAIN, awaitTerminal(manager, one).status)
+            assertEquals(InstallJobStatus.FAILED, awaitTerminal(manager, two).status)
+            assertEquals(1, calls.get())
+            assertTrue(manager.isUnresolvedBlocked())
+            assertFalse(manager.canAcceptNewJob())
+            val rejected = manager.enqueue(tmp.newFile("u3.apk"), "u3.apk", sha, 1, false, "test")
+            assertTrue(rejected is EnqueueJobResult.Rejected)
+            assertEquals(503, (rejected as EnqueueJobResult.Rejected).httpStatus)
+        }
+    }
+
+    @Test fun dedupEnqueueLogRunsOutsideQueueLock_avoidingAbBaDeadlockWithStopAccepting() {
+        val runtimeLock = Any()
+        val sha = "c".repeat(64)
+        val dedupLogged = AtomicInteger(0)
+        val manager = InstallJobManager(
+            installRunner = { _, _ -> PrivilegedOpResult(true, "adb_shell", 0, "Success") },
+            permissionGranter = { _, _ -> error("unused") },
+            log = { msg ->
+                if (msg.contains("命中请求去重")) {
+                    // Simulate CarHelperRuntime.appendLog / lifecycle lock acquisition inside log callback.
+                    // If InstallJobManager still held its queue lock here, concurrent stopAccepting() under runtimeLock would AB/BA deadlock.
+                    synchronized(runtimeLock) {
+                        dedupLogged.incrementAndGet()
+                    }
+                }
+            }
+        )
+        manager.use { mgr ->
+            val first = tmp.newFile("dedup_seed.apk").apply { writeBytes(ByteArray(16)) }
+            val seed = mgr.enqueue(first, "seed.apk", sha, 16L, false, "P", pairingId = "dev_1", authEpoch = 0L, requestId = "req_deadlock_01")
+            assertTrue(seed is EnqueueJobResult.Accepted)
+            awaitTerminal(mgr, (seed as EnqueueJobResult.Accepted).job.jobId)
+
+            val startGate = CountDownLatch(1)
+            val tStop = Thread {
+                startGate.await(2, TimeUnit.SECONDS)
+                repeat(40) {
+                    synchronized(runtimeLock) {
+                        mgr.stopAccepting()
+                        mgr.resumeAccepting()
+                    }
+                }
+            }
+            val tDedup = Thread {
+                startGate.await(2, TimeUnit.SECONDS)
+                repeat(40) { idx ->
+                    val dup = File(tmp.root, "dedup_dup_$idx.apk").apply { writeBytes(ByteArray(16)) }
+                    mgr.enqueue(dup, "dup.apk", sha, 16L, false, "P", pairingId = "dev_1", authEpoch = 0L, requestId = "req_deadlock_01")
+                }
+            }
+            tStop.start()
+            tDedup.start()
+            startGate.countDown()
+            tStop.join(5_000)
+            tDedup.join(5_000)
+            assertFalse("停服线程发生死锁", tStop.isAlive)
+            assertFalse("去重入队线程发生死锁", tDedup.isAlive)
+            assertTrue("应至少触发一次去重日志回调", dedupLogged.get() > 0)
+        }
+    }
+
     @Test fun revokeBetweenSecureWritesNeverEnablesAccessibility() {
         val writes = mutableMapOf<String, String>()
         val bridge = object : PermissionCommandBridge {

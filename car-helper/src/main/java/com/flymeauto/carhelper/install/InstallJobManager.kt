@@ -109,7 +109,11 @@ class InstallJobManager(
     private val maxHistoryTotalBytes: Int = DEFAULT_MAX_HISTORY_TOTAL_BYTES,
     private val maxPendingJobs: Int = DEFAULT_MAX_PENDING_JOBS,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
-    private val log: (String) -> Unit = {}
+    private val log: (String) -> Unit = {},
+    private val authEpochFilePath: String? = null,
+    private val installRunnerWithEpoch: (
+        (stagedFile: File, checkAuthStillValid: () -> Boolean, expectedAuthEpoch: Long?, authEpochFilePath: String?) -> PrivilegedOpResult
+    )? = null
 ) : Closeable {
 
     private data class QueuedMeta(
@@ -270,16 +274,16 @@ class InstallJobManager(
         val now = clockMs()
         val jobId = "job_" + UUID.randomUUID().toString().replace("-", "").take(12)
 
-        val snapshot: InstallJobSnapshot
-        synchronized(lock) {
+        var pendingLog: String? = null
+        val result: EnqueueJobResult = synchronized(lock) {
             val hadReservation = reservationId != null && activeReservations.remove(reservationId) != null
 
             if (closed || closing || (reservationId != null && !hadReservation)) {
-                return EnqueueJobResult.Rejected(503, "安装队列已停止或上传预占已失效", deleteAndVerify(stagedFile))
+                return@synchronized EnqueueJobResult.Rejected(503, "安装队列已停止或上传预占已失效", deleteAndVerify(stagedFile))
             }
             if (!isAuthValid(pairingId, authEpoch)) {
                 val cleaned = deleteAndVerify(stagedFile)
-                return EnqueueJobResult.Rejected(401, "配对凭证已撤销，已拒绝入队并清理临时文件", cleanedUp = cleaned)
+                return@synchronized EnqueueJobResult.Rejected(401, "配对凭证已撤销，已拒绝入队并清理临时文件", cleanedUp = cleaned)
             }
 
             if (!requestId.isNullOrBlank()) {
@@ -289,20 +293,20 @@ class InstallJobManager(
                     if (!existing.sha256.equals(sha256, ignoreCase = true) ||
                         existing.bytesReceived != bytesReceived
                     ) {
-                        return EnqueueJobResult.Rejected(409, "重复的请求 ID 但 APK 摘要或字节数不一致", cleanedUp = cleaned)
+                        return@synchronized EnqueueJobResult.Rejected(409, "重复的请求 ID 但 APK 摘要或字节数不一致", cleanedUp = cleaned)
                     }
-                    log("[安装队列] 命中请求去重 requestId=$requestId -> 复用作业 ${existing.jobId} (重复文件已清理=$cleaned)")
-                    return EnqueueJobResult.Accepted(existing, deduplicated = true)
+                    pendingLog = "[安装队列] 命中请求去重 requestId=$requestId -> 复用作业 ${existing.jobId} (重复文件已清理=$cleaned)"
+                    return@synchronized EnqueueJobResult.Accepted(existing, deduplicated = true)
                 }
             }
 
             if (unresolvedInstall) {
                 val cleaned = deleteAndVerify(stagedFile)
-                return EnqueueJobResult.Rejected(503, "上一安装尚未确认结束，请核实后重启助手", cleanedUp = cleaned)
+                return@synchronized EnqueueJobResult.Rejected(503, "上一安装尚未确认结束，请核实后重启助手", cleanedUp = cleaned)
             }
             if (!hadReservation && (pendingOrder.size + activeReservations.size) >= maxPendingJobs) {
                 val cleaned = deleteAndVerify(stagedFile)
-                return EnqueueJobResult.Rejected(
+                return@synchronized EnqueueJobResult.Rejected(
                     httpStatus = 429,
                     reason = "当前安装队列已满（最多 $maxPendingJobs 个排队任务），请稍候再试",
                     cleanedUp = cleaned
@@ -311,7 +315,7 @@ class InstallJobManager(
 
             pendingOrder.addLast(jobId)
             val pos = pendingOrder.size
-            snapshot = InstallJobSnapshot(
+            val snapshot = InstallJobSnapshot(
                 jobId = jobId,
                 status = InstallJobStatus.QUEUED,
                 queuedPosition = pos,
@@ -369,12 +373,14 @@ class InstallJobManager(
                         finishedAtMs = clockMs()
                     )
                 }
-                return EnqueueJobResult.Rejected(503, "安装队列服务不可用", cleanedUp = cleaned)
+                return@synchronized EnqueueJobResult.Rejected(503, "安装队列服务不可用", cleanedUp = cleaned)
             }
+            pendingLog = "[安装队列] 已入队 $jobId (来自 $callerName, 包=${pkgName.ifBlank { fileName }}, 全量赋权=$grantAllPermissions)"
+            EnqueueJobResult.Accepted(snapshot, deduplicated = false)
         }
 
-        log("[安装队列] 已入队 $jobId (来自 $callerName, 包=${pkgName.ifBlank { fileName }}, 全量赋权=$grantAllPermissions)")
-        return EnqueueJobResult.Accepted(snapshot, deduplicated = false)
+        pendingLog?.let(log)
+        return result
     }
 
     fun getJob(jobId: String): InstallJobSnapshot? = synchronized(lock) { jobs[jobId] }
@@ -499,8 +505,16 @@ class InstallJobManager(
 
             log("[安装队列] $jobId 开始执行 pm install --user 0 -r -t -g ...")
             knownTmpCleaned = null // 进入 installRunner 后在返回前 tmp 状态未知
-            val installRes = installRunner(stagedFile, checkAuthStillValid)
-            unresolvedInstall = installRes.mayStillBeRunning
+            val installRes = if (installRunnerWithEpoch != null) {
+                val expectedEpoch = if (pairingId.isNotBlank()) authEpoch else null
+                val epochFile = if (pairingId.isNotBlank()) authEpochFilePath else null
+                installRunnerWithEpoch.invoke(stagedFile, checkAuthStillValid, expectedEpoch, epochFile)
+            } else {
+                installRunner(stagedFile, checkAuthStillValid)
+            }
+            if (installRes.uncertain || installRes.mayStillBeRunning) {
+                synchronized(lock) { unresolvedInstall = true }
+            }
             knownTmpCleaned = installRes.tmpCleanedUp
 
             val stagedCleaned = deleteAndVerify(stagedFile)
@@ -648,7 +662,7 @@ class InstallJobManager(
             }
         } catch (e: Throwable) {
             val dispatchUnknown = knownTmpCleaned == null
-            if (dispatchUnknown) unresolvedInstall = true
+            if (dispatchUnknown) synchronized(lock) { unresolvedInstall = true }
             val stagedCleaned = deleteAndVerify(stagedFile)
             val allCleaned = stagedCleaned && (knownTmpCleaned == true)
             val prefix = if (dispatchUnknown) "安装派发状态未知，已冻结队列，请核实后重启助手" else "安装作业执行异常"

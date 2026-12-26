@@ -277,6 +277,7 @@ class ApkPermissionAndAsyncInstallTest {
 
                         val (code, json) = when {
                             path == "/api/v1/health" -> 200 to JSONObject()
+                                .put("ok", true)
                                 .put("serverIdentity", CarHelperPairing.computeServerIdentity("test-car"))
                             path == "/api/v1/status" -> {
                                 events.add("status")

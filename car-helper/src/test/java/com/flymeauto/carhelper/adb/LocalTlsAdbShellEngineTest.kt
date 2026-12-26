@@ -619,6 +619,116 @@ class LocalTlsAdbShellEngineTest {
         assertEquals(1, rootInstallCalls.get())
     }
 
+    @Test
+    fun s08_rootFallbackUncertainAlwaysSetsMayStillBeRunningEvenIfFinishedTrue() {
+        val fakeBridge = object : RootServiceBridge by fakeRootBridge() {
+            override fun installApk(managedApkPath: String): RootServiceResponse = RootServiceResponse(
+                ok = false,
+                exitCode = 0,
+                output = "",
+                data = mapOf("dispatched" to "true", "finished" to "true", "tmpCleanedUp" to "true")
+            )
+        }
+        val engine = LocalTlsAdbShellEngine(
+            rootBootstrapper = { fakeBridge.ping() },
+            rootBridge = fakeBridge,
+            pubKeyLineProvider = { "A".repeat(400) + " l6helper@adb" },
+            hasPersistentKeyProvider = { true },
+            transportFactory = { error("no adb") },
+            discoverTlsPort = { null },
+            sleepFn = {}
+        )
+
+        val res = engine.installManagedApk("/data/local/tmp/l6helper_uncertain.apk")
+        assertFalse(res.ok)
+        assertTrue(res.dispatched)
+        assertTrue(res.uncertain)
+        assertTrue("Root 兜底任何 UNCERTAIN 必须标记 mayStillBeRunning=true 冻结队列", res.mayStillBeRunning)
+    }
+
+    @Test
+    fun s20_standaloneWritesAndRootInstallPropagateAuthRevocationCheck() {
+        var capturedEpoch: Long? = null
+        var capturedEpochFile: String? = null
+        val rootSetOverlayCalls = AtomicInteger(0)
+        val rootGrantCalls = AtomicInteger(0)
+        val enableWirelessCalls = AtomicInteger(0)
+
+        val fakeBridge = object : RootServiceBridge by fakeRootBridge(
+            onEnable = { enableWirelessCalls.incrementAndGet() },
+            onSetOverlay = { _, _ ->
+                rootSetOverlayCalls.incrementAndGet()
+                RootServiceResponse(true)
+            }
+        ) {
+            override fun grantPermission(packageName: String, permission: String): RootServiceResponse {
+                rootGrantCalls.incrementAndGet()
+                return RootServiceResponse(true, data = mapOf("granted" to "true"))
+            }
+
+            override fun installApk(
+                managedApkPath: String,
+                expectedAuthEpoch: Long?,
+                authEpochFilePath: String?
+            ): RootServiceResponse {
+                capturedEpoch = expectedAuthEpoch
+                capturedEpochFile = authEpochFilePath
+                return RootServiceResponse(
+                    ok = false,
+                    exitCode = 401,
+                    data = mapOf("dispatched" to "false", "tmpCleanedUp" to "true", "revoked" to "true"),
+                    error = "配对凭证已撤销"
+                )
+            }
+        }
+
+        val engine = LocalTlsAdbShellEngine(
+            rootBootstrapper = { fakeBridge.ping() },
+            rootBridge = fakeBridge,
+            pubKeyLineProvider = { "A".repeat(400) + " l6helper@adb" },
+            hasPersistentKeyProvider = { true },
+            transportFactory = { error("no adb") },
+            discoverTlsPort = { null },
+            sleepFn = {}
+        )
+
+        // 1. Root install forwards expectedAuthEpoch & authEpochFilePath, and revoked pre-dispatch is NOT uncertain
+        val installRes = engine.installManagedApk(
+            managedApkPath = "/data/user/0/com.flymeauto.carhelper/cache/staging/l6helper_s200.apk",
+            expectedAuthEpoch = 7L,
+            authEpochFilePath = "/data/user/0/com.flymeauto.carhelper/no_backup/paired_tokens.revocation_epoch",
+            checkAuthStillValid = { true }
+        )
+        assertEquals(7L, capturedEpoch)
+        assertEquals("/data/user/0/com.flymeauto.carhelper/no_backup/paired_tokens.revocation_epoch", capturedEpochFile)
+        assertFalse(installRes.ok)
+        assertFalse(installRes.dispatched)
+        assertFalse(installRes.uncertain)
+        assertTrue(installRes.tmpCleanedUp)
+
+        // 2. Standalone writes abort with AuthRevokedException before hitting RootService when revoked
+        try {
+            engine.setOverlay("com.demo.app", "allow") { false }
+            fail("撤销后 setOverlay 必须抛 AuthRevokedException")
+        } catch (_: AuthRevokedException) {
+        }
+        assertEquals(0, rootSetOverlayCalls.get())
+
+        try {
+            engine.grantPermission("com.demo.app", "android.permission.CAMERA") { false }
+            fail("撤销后 grantPermission 必须抛 AuthRevokedException")
+        } catch (_: AuthRevokedException) {
+        }
+        assertEquals(0, rootGrantCalls.get())
+
+        try {
+            engine.ensureConnected { false }
+            fail("撤销后 ensureConnected 必须抛 AuthRevokedException")
+        } catch (_: AuthRevokedException) {
+        }
+        assertEquals(0, enableWirelessCalls.get())
+    }
+
     private fun fakeRootBridge(
         onEnable: () -> Unit = {},
         onInject: () -> Unit = {},

@@ -1,6 +1,7 @@
 package com.flymeauto.carhelper.server
 
 import com.flymeauto.carhelper.adb.AdbKeysState
+import com.flymeauto.carhelper.adb.AuthRevokedException
 import com.flymeauto.carhelper.adb.LocalAdbShellStatus
 import com.flymeauto.carhelper.adb.OverlaySetOutcome
 import com.flymeauto.carhelper.adb.PermissionGrantOutcome
@@ -74,10 +75,12 @@ class CarHelperHttpServerTest {
             server.start()
             val base = "http://127.0.0.1:${server.boundPort}"
 
-            // 1. /health open without token
+            // 1. /health open without token and explicitly exposes ok == true
             val health = httpRequest("GET", "$base/api/v1/health")
             assertEquals(200, health.first)
-            assertEquals("l6helper", JSONObject(health.second).getString("service"))
+            val healthJson = JSONObject(health.second)
+            assertTrue(healthJson.getBoolean("ok"))
+            assertEquals("l6helper", healthJson.getString("service"))
 
             // 2. /status blocked without token
             assertEquals(401, httpRequest("GET", "$base/api/v1/status").first)
@@ -220,5 +223,99 @@ class CarHelperHttpServerTest {
         val resp = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
         conn.disconnect()
         return code to resp
+    }
+
+    @Test
+    fun s20_standaloneWriteEndpointsReturn401WhenRevokedBeforeWrite() {
+        val authMgr = PairingAuthManager(File(tmp.root, "tokens_s20_writes.json"))
+        val writeExecuted = AtomicInteger(0)
+
+        val backend = object : CarHelperBackend {
+            override fun getDeviceSummary() = CarDeviceSummary("Geely L6", "0123456789abcdef", "1.1.1", listOf("10.78.95.10"))
+            override fun getAdbStatus() = LocalAdbShellStatus(adbConnected = true, adbShellUid = 0, stage = "ok")
+            override fun ensureAdbShell() = getAdbStatus()
+            override fun ensureAdbShell(checkAuthStillValid: () -> Boolean): LocalAdbShellStatus {
+                // Simulate concurrent revoke before privileged write executes
+                authMgr.revokeAll()
+                if (!checkAuthStillValid()) throw AuthRevokedException("配对凭证已撤销，已停止初始化本机 ADB")
+                writeExecuted.incrementAndGet()
+                return getAdbStatus()
+            }
+            override fun listThirdPartyApps(): List<CarAppInfo> = emptyList()
+            override fun setOverlay(packageName: String, mode: String) =
+                OverlaySetOutcome(true, packageName, "default", mode, true, "adb_shell", "ok")
+            override fun setOverlay(packageName: String, mode: String, checkAuthStillValid: () -> Boolean): OverlaySetOutcome {
+                authMgr.revokeAll()
+                if (!checkAuthStillValid()) throw AuthRevokedException("配对凭证已撤销，已停止悬浮窗设置")
+                writeExecuted.incrementAndGet()
+                return setOverlay(packageName, mode)
+            }
+            override fun grantPermission(packageName: String, permission: String) =
+                PermissionGrantOutcome(true, packageName, permission, true, "adb_shell", "ok")
+            override fun grantPermission(packageName: String, permission: String, checkAuthStillValid: () -> Boolean): PermissionGrantOutcome {
+                authMgr.revokeAll()
+                if (!checkAuthStillValid()) throw AuthRevokedException("配对凭证已撤销，已停止权限授予")
+                writeExecuted.incrementAndGet()
+                return grantPermission(packageName, permission)
+            }
+            override fun installApkFile(stagedApkFile: File, checkAuthStillValid: () -> Boolean) =
+                PrivilegedOpResult(true, "adb_shell", 0, "Success")
+        }
+
+        CarHelperHttpServer(
+            port = 0,
+            authManager = authMgr,
+            backend = backend,
+            stagingDir = tmp.newFolder("staging_s20_writes"),
+            allowLoopback = true
+        ).use { server ->
+            server.start()
+            val base = "http://127.0.0.1:${server.boundPort}"
+            fun freshToken(): String {
+                val code = authMgr.getPairingCodeState().code
+                val resp = httpRequest(
+                    "POST",
+                    "$base/api/v1/pair",
+                    body = JSONObject().put("code", code).put("deviceName", "Phone").toString().toByteArray()
+                )
+                assertEquals(200, resp.first)
+                return JSONObject(resp.second).getString("token")
+            }
+
+            // 1. /api/v1/overlay/set
+            val t1 = freshToken()
+            val overlayResp = httpRequest(
+                "POST",
+                "$base/api/v1/overlay/set",
+                token = t1,
+                body = JSONObject().put("packageName", "com.example.nav").put("mode", "allow").toString().toByteArray()
+            )
+            assertEquals(401, overlayResp.first)
+
+            // 2. /api/v1/permission/grant
+            val t2 = freshToken()
+            val grantResp = httpRequest(
+                "POST",
+                "$base/api/v1/permission/grant",
+                token = t2,
+                body = JSONObject()
+                    .put("packageName", "com.example.nav")
+                    .put("permission", "android.permission.ACCESS_FINE_LOCATION")
+                    .toString().toByteArray()
+            )
+            assertEquals(401, grantResp.first)
+
+            // 3. /api/v1/adb-shell/ensure
+            val t3 = freshToken()
+            val ensureResp = httpRequest(
+                "POST",
+                "$base/api/v1/adb-shell/ensure",
+                token = t3,
+                body = JSONObject().toString().toByteArray()
+            )
+            assertEquals(401, ensureResp.first)
+
+            assertEquals("凭证撤销后独立写入接口绝不能执行写入", 0, writeExecuted.get())
+        }
     }
 }

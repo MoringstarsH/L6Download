@@ -47,6 +47,11 @@ class PairingAuthManager(
     private val devices = mutableListOf<PairedDeviceRecord>()
     private val failureTimestampsByIp = mutableMapOf<String, MutableList<Long>>()
 
+    val revocationEpochFile: File = File(
+        storageFile.parentFile ?: File("."),
+        "${storageFile.nameWithoutExtension}.revocation_epoch"
+    )
+
     @Volatile
     private var revocationEpoch: Long = 0L
 
@@ -57,6 +62,7 @@ class PairingAuthManager(
 
     init {
         loadFromDisk()
+        ensureRevocationEpochFileQuietly()
         rotatePairingCodeLocked()
     }
 
@@ -130,6 +136,7 @@ class PairingAuthManager(
         devices.add(record)
         try {
             saveToDisk()
+            saveRevocationEpochToDisk(revocationEpoch)
         } catch (e: IOException) {
             devices.remove(record)
             return PairAttemptResult.StorageError("配对凭证写盘失败: ${e.message ?: e.javaClass.simpleName}")
@@ -155,6 +162,9 @@ class PairingAuthManager(
                 matched = rec
             }
         }
+        if (matched != null && !revocationEpochFile.exists()) {
+            ensureRevocationEpochFileQuietly()
+        }
         return matched?.let { it to revocationEpoch }
     }
 
@@ -163,15 +173,21 @@ class PairingAuthManager(
     fun revokeAll(): Int {
         val snapshot = devices.toList()
         val count = snapshot.size
+        val nextEpoch = revocationEpoch + 1
         devices.clear()
         try {
             saveToDisk()
+            saveRevocationEpochToDisk(nextEpoch)
         } catch (e: IOException) {
             devices.clear()
             devices.addAll(snapshot)
+            try {
+                saveToDisk()
+            } catch (_: Exception) {
+            }
             throw IOException("撤销配对写盘失败，原凭证仍保留: ${e.message}", e)
         }
-        revocationEpoch++
+        revocationEpoch = nextEpoch
         failureTimestampsByIp.clear()
         rotatePairingCodeLocked()
         return count
@@ -190,6 +206,15 @@ class PairingAuthManager(
     }
 
     private fun loadFromDisk() {
+        if (revocationEpochFile.isFile) {
+            try {
+                val parsed = revocationEpochFile.readText(Charsets.UTF_8).trim().toLongOrNull()
+                if (parsed != null && parsed >= 0L) {
+                    revocationEpoch = parsed
+                }
+            } catch (_: Exception) {
+            }
+        }
         if (!storageFile.exists()) return
         try {
             val text = storageFile.readText(Charsets.UTF_8)
@@ -211,6 +236,61 @@ class PairingAuthManager(
                 }
             }
         } catch (_: Exception) {
+        }
+    }
+
+    private fun ensureRevocationEpochFileQuietly() {
+        if (storageFile.exists() && storageFile.isDirectory) return
+        if (revocationEpochFile.isFile) return
+        try {
+            saveRevocationEpochToDisk(revocationEpoch)
+        } catch (_: Exception) {
+        }
+    }
+
+    @Throws(IOException::class)
+    private fun saveRevocationEpochToDisk(epoch: Long) {
+        val parent = revocationEpochFile.parentFile
+        if (parent != null && !parent.exists() && !parent.mkdirs()) {
+            throw IOException("无法创建撤销代次目录: ${parent.absolutePath}")
+        }
+        if (revocationEpochFile.exists() && revocationEpochFile.isDirectory) {
+            throw IOException("撤销代次路径是目录，无法写入: ${revocationEpochFile.absolutePath}")
+        }
+        val tmpFile = File(parent ?: File("."), "${revocationEpochFile.name}.tmp.${UUID.randomUUID().toString().take(8)}")
+        try {
+            java.io.FileOutputStream(tmpFile).use { fos ->
+                tmpFile.setReadable(false, false)
+                tmpFile.setReadable(true, true)
+                tmpFile.setWritable(false, false)
+                tmpFile.setWritable(true, true)
+                fos.write(epoch.toString().toByteArray(Charsets.UTF_8))
+                fos.fd.sync()
+            }
+            try {
+                Files.move(
+                    tmpFile.toPath(),
+                    revocationEpochFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(
+                    tmpFile.toPath(),
+                    revocationEpochFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            }
+            revocationEpochFile.setReadable(false, false)
+            revocationEpochFile.setReadable(true, true)
+            revocationEpochFile.setWritable(false, false)
+            revocationEpochFile.setWritable(true, true)
+        } catch (e: IOException) {
+            tmpFile.delete()
+            throw e
+        } catch (e: Exception) {
+            tmpFile.delete()
+            throw IOException(e.message ?: e.javaClass.simpleName, e)
         }
     }
 
