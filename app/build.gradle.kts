@@ -1,10 +1,12 @@
 import com.android.build.api.dsl.ApplicationExtension
+import com.android.build.api.variant.BuiltArtifactsLoader
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
@@ -25,6 +27,9 @@ abstract class EmbedCarHelperApkTask : DefaultTask() {
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val sourceApkDir: DirectoryProperty
 
+    @get:Internal
+    abstract val builtArtifactsLoader: Property<BuiltArtifactsLoader>
+
     @get:Input
     abstract val expectedPackageName: Property<String>
 
@@ -39,18 +44,41 @@ abstract class EmbedCarHelperApkTask : DefaultTask() {
 
     @TaskAction
     fun generate() {
-        val sourceDir = sourceApkDir.get().asFile
-        val apkCandidates = sourceDir.walkTopDown()
-            .filter { it.isFile && it.extension.equals("apk", ignoreCase = true) }
-            .sortedBy { it.name }
-            .toList()
-
-        val apkFile = apkCandidates.firstOrNull { !it.name.contains("unsigned", ignoreCase = true) }
-            ?: apkCandidates.firstOrNull()
+        val sourceDirProp = sourceApkDir.get()
+        val sourceDir = sourceDirProp.asFile
+        val builtArtifacts = builtArtifactsLoader.get().load(sourceDirProp)
             ?: throw GradleException(
-                "No car-helper APK found in ${sourceDir.absolutePath}. " +
-                    "Ensure :car-helper assemble task produced an APK."
+                "No AGP BuiltArtifacts metadata found in ${sourceDir.absolutePath}. " +
+                    "Ensure :car-helper assemble task produced output-metadata.json and a single variant APK."
             )
+
+        val elements = builtArtifacts.elements.toList()
+        if (elements.size != 1) {
+            throw GradleException(
+                "Expected exactly 1 deterministic :car-helper APK artifact in ${sourceDir.absolutePath}, " +
+                    "found ${elements.size}: ${elements.map { it.outputFile }}"
+            )
+        }
+        val element = elements.single()
+        val apkFile = File(element.outputFile)
+        if (!apkFile.isFile) {
+            throw GradleException("Car-helper APK artifact file does not exist: ${apkFile.absolutePath}")
+        }
+        if (builtArtifacts.applicationId != expectedPackageName.get()) {
+            throw GradleException(
+                "Car-helper applicationId mismatch: expected=${expectedPackageName.get()}, actual=${builtArtifacts.applicationId}"
+            )
+        }
+        if (element.versionName != null && element.versionName != expectedVersionName.get()) {
+            throw GradleException(
+                "Car-helper versionName mismatch: expected=${expectedVersionName.get()}, actual=${element.versionName}"
+            )
+        }
+        if (element.versionCode != null && element.versionCode != expectedVersionCode.get()) {
+            throw GradleException(
+                "Car-helper versionCode mismatch: expected=${expectedVersionCode.get()}, actual=${element.versionCode}"
+            )
+        }
 
         val embeddedDir = File(outputDir.get().asFile, "embedded")
         if (embeddedDir.exists()) {
@@ -108,8 +136,8 @@ val hasReleaseSigning = !releaseStoreFilePath.isNullOrBlank() &&
 val carHelperProject = project(":car-helper")
 val carHelperAndroid = carHelperProject.extensions.getByType(ApplicationExtension::class.java)
 val carHelperPackageName = carHelperAndroid.defaultConfig.applicationId ?: "com.flymeauto.carhelper"
-val carHelperVersionName = carHelperAndroid.defaultConfig.versionName ?: "1.0.2"
-val carHelperVersionCode = carHelperAndroid.defaultConfig.versionCode ?: 3
+val carHelperVersionName = carHelperAndroid.defaultConfig.versionName ?: "1.1.0"
+val carHelperVersionCode = carHelperAndroid.defaultConfig.versionCode ?: 4
 
 android {
     namespace = "com.flymeauto.apkinstaller"
@@ -119,14 +147,14 @@ android {
         applicationId = "com.flymeauto.apkinstaller"
         minSdk = 24
         targetSdk = 34
-        versionCode = 13
-        versionName = "1.6.1"
+        versionCode = 14
+        versionName = "1.7.0"
     }
 
     signingConfigs {
         if (hasReleaseSigning) {
             create("release") {
-                storeFile = file(releaseStoreFilePath!!)
+                storeFile = rootProject.file(releaseStoreFilePath!!)
                 storePassword = releaseStorePassword
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword
@@ -183,6 +211,7 @@ androidComponents {
         val embedTask = tasks.register<EmbedCarHelperApkTask>("embedCarHelper${capVariant}Apk") {
             dependsOn(helperTaskName)
             sourceApkDir.set(carHelperProject.layout.buildDirectory.dir("outputs/apk/$helperBuildType"))
+            builtArtifactsLoader.set(variant.artifacts.getBuiltArtifactsLoader())
             expectedPackageName.set(carHelperPackageName)
             expectedVersionName.set(carHelperVersionName)
             expectedVersionCode.set(carHelperVersionCode)

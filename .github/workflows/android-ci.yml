@@ -24,9 +24,16 @@ jobs:
       - name: Verify zero disallowed naming hits
         run: |
           DISALLOWED="$(printf '%s%s' 'ev' 'cc')"
-          if grep -rnwi "$DISALLOWED" app/ car-helper/ README.md .github/; then
-            echo "Disallowed identifier found in repository"
+          set +e
+          grep -rni "$DISALLOWED" app/ car-helper/ README.md .github/
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            echo "Disallowed identifier substring found in repository"
             exit 1
+          elif [ "$rc" -ne 1 ]; then
+            echo "grep failed unexpectedly with exit code $rc"
+            exit "$rc"
           fi
       - name: Run unit tests and standalone :app:assembleDebug (auto-embeds :car-helper APK)
         run: ./gradlew :app:testDebugUnitTest :car-helper:testDebugUnitTest :app:assembleDebug --stacktrace
@@ -35,15 +42,18 @@ jobs:
           ./gradlew :app:assembleDebug :car-helper:assembleDebug --stacktrace
           unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -q "assets/embedded/l6helper.apk"
           unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -q "assets/embedded/l6helper-meta.json"
-          unzip -p app/build/outputs/apk/debug/app-debug.apk assets/embedded/l6helper-meta.json
+          META="$(unzip -p app/build/outputs/apk/debug/app-debug.apk assets/embedded/l6helper-meta.json)"
+          echo "$META"
+          echo "$META" | grep -q '"versionName": "1.1.0"'
+          echo "$META" | grep -q '"versionCode": 4'
       - uses: actions/upload-artifact@v4
         with:
-          name: L6Download-v1.6.1-debug-apk
+          name: L6Download-v1.7.0-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: L6Helper-v1.0.2-debug-apk
+          name: L6Helper-v1.1.0-debug-apk
           path: car-helper/build/outputs/apk/debug/car-helper-debug.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
