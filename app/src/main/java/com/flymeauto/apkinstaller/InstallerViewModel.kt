@@ -242,6 +242,7 @@ data class TaskExecutionContext(
 class InstallerViewModel(application: Application) : AndroidViewModel(application) {
 
     val coordinator = TaskCoordinator()
+    internal val overlay = OverlayController(application, coordinator)
     val uiState: StateFlow<InstallerUiState> = coordinator.uiState
 
     private var initializedBanner = false
@@ -249,8 +250,8 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     fun ensureStartupBanner() {
         if (initializedBanner) return
         initializedBanner = true
-        coordinator.appendLog("就绪：L6Download v1.3.3（内置免 Shizuku 本机无线调试 + 严格传输完整性校验）")
-        coordinator.appendLog("点「读取热点目标 IPv6」可弹窗选设备与公网 IPv6，选中后自动测连。")
+        coordinator.appendLog("L6Download 1.4.0 已就绪")
+        coordinator.appendLog("输入车机地址或查找热点设备，选择 APK 后即可安装。")
     }
 
     fun startScanHotspot(targetPort: Int, savedLocalAdbPort: Int?) {

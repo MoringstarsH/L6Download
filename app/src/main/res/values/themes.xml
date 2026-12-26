@@ -1,10 +1,70 @@
-<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.FlymeAutoInstaller" parent="Theme.MaterialComponents.DayNight.DarkActionBar">
-        <item name="colorPrimary">#1565C0</item>
-        <item name="colorPrimaryVariant">#0D47A1</item>
-        <item name="colorOnPrimary">#FFFFFF</item>
-        <item name="colorSecondary">#00897B</item>
-        <item name="colorOnSecondary">#FFFFFF</item>
+    <style name="Theme.FlymeAutoInstaller" parent="Theme.MaterialComponents.Light.NoActionBar">
+        <item name="colorPrimary">#007969</item>
+        <item name="colorPrimaryVariant">#14283B</item>
+        <item name="colorSecondary">#007969</item>
+        <item name="android:windowBackground">#F0F4F6</item>
+        <item name="android:statusBarColor">#14283B</item>
+        <item name="android:navigationBarColor">#14283B</item>
+    </style>
+    <style name="Panel">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:orientation">vertical</item>
+        <item name="android:layout_marginTop">14dp</item>
+        <item name="android:background">@drawable/card</item>
+        <item name="android:padding">18dp</item>
+    </style>
+    <style name="Label">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textColor">#52697A</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:lineSpacingExtra">3dp</item>
+        <item name="android:layout_marginTop">6dp</item>
+    </style>
+    <style name="Heading" parent="Label">
+        <item name="android:textColor">#14283B</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textSize">18sp</item>
+        <item name="android:layout_marginTop">0dp</item>
+    </style>
+    <style name="Field" parent="Label">
+        <item name="android:background">@drawable/field</item>
+        <item name="android:padding">12dp</item>
+        <item name="android:minHeight">50dp</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textColor">#14283B</item>
+        <item name="android:textColorHint">#536D7D</item>
+        <item name="android:singleLine">true</item>
+    </style>
+    <style name="Action" parent="Widget.MaterialComponents.Button">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">56dp</item>
+        <item name="android:layout_marginTop">6dp</item>
+        <item name="android:paddingLeft">8dp</item>
+        <item name="android:paddingRight">8dp</item>
+        <item name="cornerRadius">14dp</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textSize">15sp</item>
+        <item name="elevation">0dp</item>
+    </style>
+    <style name="Action.Soft">
+        <item name="backgroundTint">#DEF3EE</item>
+        <item name="android:textColor">#00665A</item>
+    </style>
+    <style name="Tab">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:button">@null</item>
+        <item name="buttonCompat">@null</item>
+        <item name="android:textColor">@color/tab_text</item>
+        <item name="android:background">@drawable/tab</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textSize">15sp</item>
     </style>
 </resources>

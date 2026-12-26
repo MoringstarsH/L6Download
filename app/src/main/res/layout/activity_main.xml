@@ -1,302 +1,291 @@
-<?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
     android:orientation="vertical"
-    android:padding="12dp">
-
-    <!-- 模式切换 -->
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="连接通道（已支持 IPv6 / IPv4 双栈）"
-        android:textSize="13sp"
-        android:textStyle="bold" />
-
+    android:layout_height="match_parent"
+    android:paddingLeft="16dp"
+    android:paddingRight="16dp"
+    android:layout_width="match_parent">
+    <LinearLayout
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:layout_marginTop="16dp"
+        android:layout_marginBottom="14dp"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content">
+        <ImageView
+            android:src="@drawable/mark"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:importantForAccessibility="no" />
+        <TextView style="@style/Heading"
+            android:textSize="21sp"
+            android:layout_marginStart="10dp"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:text="L6Download" />
+        <TextView style="@style/Label"
+            android:layout_width="wrap_content"
+            android:layout_marginTop="0dp"
+            android:fontFamily="monospace"
+            android:text="1.4.0" />
+    </LinearLayout>
     <RadioGroup
-        android:id="@+id/rgMode"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
         android:orientation="horizontal"
-        android:layout_marginBottom="4dp">
-
-        <RadioButton
-            android:id="@+id/rbAdb"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="无线 ADB (5555)"
-            android:textSize="13sp" />
-
-        <RadioButton
-            android:id="@+id/rbTelnet"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
+        android:padding="4dp"
+        android:background="@drawable/nav"
+        android:id="@+id/pages"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content">
+        <RadioButton style="@style/Tab"
             android:checked="true"
-            android:text="Telnet + HTTP 传包"
-            android:textSize="13sp" />
+            android:id="@+id/tabInstall"
+            android:text="安装 APK" />
+        <RadioButton style="@style/Tab"
+            android:id="@+id/tabMore"
+            android:text="更多能力" />
     </RadioGroup>
-
-    <!-- 车机 IP & 端口 -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:layout_marginBottom="4dp">
-
-        <EditText
-            android:id="@+id/etCarIp"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="2.5"
-            android:hint="车机 IPv6 或 IPv4 地址"
-            android:inputType="textNoSuggestions"
-            android:singleLine="true"
-            android:textSize="13sp" />
-
-        <EditText
-            android:id="@+id/etCarPort"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:layout_weight="0.9"
-            android:hint="端口"
-            android:inputType="number"
-            android:singleLine="true"
-            android:text="23"
-            android:textSize="13sp" />
-    </LinearLayout>
-
-    <!-- 热点 IPv6 读取 + 连接测试 -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:layout_marginBottom="6dp">
-
-        <Button
-            android:id="@+id/btnScanHotspot"
-            style="?android:attr/buttonStyleSmall"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="读取热点目标 IPv6"
-            android:textSize="12sp" />
-
-        <Button
-            android:id="@+id/btnTestConn"
-            style="?android:attr/buttonStyleSmall"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:layout_weight="1"
-            android:text="测试 IPv6 连接"
-            android:textSize="12sp" />
-    </LinearLayout>
-
-    <!-- Telnet 模式专属：手机本机 IP 与 HTTP 端口 -->
-    <LinearLayout
-        android:id="@+id/layoutTelnetHttp"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:gravity="center_vertical"
-        android:visibility="visible"
-        android:layout_marginBottom="6dp">
-
-        <EditText
-            android:id="@+id/etPhoneIp"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="2.2"
-            android:hint="手机 IPv6 / IPv4 (自动识别)"
-            android:inputType="textNoSuggestions"
-            android:singleLine="true"
-            android:textSize="12sp" />
-
-        <EditText
-            android:id="@+id/etHttpPort"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:layout_weight="0.8"
-            android:hint="HTTP端口"
-            android:inputType="number"
-            android:singleLine="true"
-            android:text="8088"
-            android:textSize="12sp" />
-
-        <Button
-            android:id="@+id/btnRefreshIp"
-            style="?android:attr/buttonStyleSmall"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="4dp"
-            android:text="刷新IP"
-            android:textSize="12sp" />
-    </LinearLayout>
-
-    <!-- ADB 模式专属：车机 ADB 开关与状态查询（统一走 Telnet 23 端口控制） -->
-    <LinearLayout
-        android:id="@+id/layoutAdbControl"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:visibility="gone"
-        android:layout_marginBottom="6dp">
-
-        <TextView
-            android:id="@+id/tvAdbStatus"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="车机 ADB 状态：未查询（走 Telnet 23 端口控制）"
-            android:textSize="12sp"
-            android:layout_marginBottom="4dp" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal">
-
-            <Button
-                android:id="@+id/btnQueryAdb"
-                style="?android:attr/buttonStyleSmall"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="查询状态"
-                android:textSize="12sp" />
-
-            <Button
-                android:id="@+id/btnEnableAdb"
-                style="?android:attr/buttonStyleSmall"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:layout_weight="1"
-                android:text="开启 ADB"
-                android:textSize="12sp" />
-
-            <Button
-                android:id="@+id/btnDisableAdb"
-                style="?android:attr/buttonStyleSmall"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:layout_weight="1"
-                android:text="关闭 ADB"
-                android:textSize="12sp" />
-        </LinearLayout>
-    </LinearLayout>
-
-    <!-- 选择 APK -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:gravity="center_vertical"
-        android:layout_marginBottom="6dp">
-
-        <Button
-            android:id="@+id/btnPickApk"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="选择本地 APK"
-            android:textSize="13sp" />
-
-        <TextView
-            android:id="@+id/tvSelectedFile"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:layout_weight="1"
-            android:ellipsize="middle"
-            android:singleLine="true"
-            android:text="未选择文件"
-            android:textSize="13sp" />
-    </LinearLayout>
-
-    <!-- 可选 user 参数与清理复选框 -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:gravity="center_vertical"
-        android:layout_marginBottom="8dp">
-
-        <EditText
-            android:id="@+id/etUserId"
-            android:layout_width="110dp"
-            android:layout_height="wrap_content"
-            android:hint="--user (可选)"
-            android:inputType="number"
-            android:singleLine="true"
-            android:textSize="13sp" />
-
-        <CheckBox
-            android:id="@+id/cbCleanup"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:layout_weight="1"
-            android:checked="true"
-            android:text="安装后清理 tmp APK"
-            android:textSize="13sp" />
-    </LinearLayout>
-
-    <!-- 一键安装与清空日志 -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:layout_marginBottom="8dp">
-
-        <Button
-            android:id="@+id/btnInstall"
-            android:layout_width="0dp"
-            android:layout_height="46dp"
-            android:layout_weight="1"
-            android:text="一键推送并安装到车机"
-            android:textSize="15sp"
-            android:textStyle="bold" />
-
-        <Button
-            android:id="@+id/btnClearLog"
-            style="?android:attr/buttonStyleSmall"
-            android:layout_width="wrap_content"
-            android:layout_height="46dp"
-            android:layout_marginStart="8dp"
-            android:text="清空日志"
-            android:textSize="12sp" />
-    </LinearLayout>
-
-    <!-- 实时滚动日志框 -->
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="实时执行日志（长按可复制）："
-        android:textSize="12sp"
-        android:layout_marginBottom="4dp" />
-
-    <ScrollView
-        android:id="@+id/scrollLog"
-        android:layout_width="match_parent"
+    <androidx.core.widget.NestedScrollView
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:background="#12161C"
-        android:padding="8dp"
-        android:fillViewport="true">
-
-        <TextView
-            android:id="@+id/tvLog"
+        android:fillViewport="true"
+        android:id="@+id/mainScroll"
+        android:layout_width="match_parent">
+        <LinearLayout
+            android:orientation="vertical"
+            android:paddingBottom="24dp"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:fontFamily="monospace"
-            android:textColor="#E6EDF3"
-            android:textIsSelectable="true"
-            android:textSize="12sp"
-            android:lineSpacingExtra="2dp" />
-    </ScrollView>
-
+            android:layout_height="wrap_content">
+            <LinearLayout style="@style/Panel">
+                <TextView style="@style/Heading"
+                    android:text="目标车机" />
+                <EditText style="@style/Field"
+                    android:hint="输入 IPv6 或 IPv4 地址"
+                    android:inputType="textVisiblePassword|textNoSuggestions"
+                    android:id="@+id/etCarIp" />
+                <LinearLayout
+                    android:orientation="vertical"
+                    android:id="@+id/installConnect"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content">
+                    <LinearLayout
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+                        <Button style="@style/Action.Soft"
+                            android:layout_width="0dp"
+                            android:layout_weight="1"
+                            android:id="@+id/btnScanHotspot"
+                            android:text="查找热点设备" />
+                        <Button style="@style/Action.Soft"
+                            android:layout_marginStart="8dp"
+                            android:layout_width="0dp"
+                            android:layout_weight="1"
+                            android:id="@+id/btnTestConn"
+                            android:text="测试连接" />
+                    </LinearLayout>
+                    <TextView style="@style/Label"
+                        android:textColor="#006B5E"
+                        android:layout_marginTop="0dp"
+                        android:id="@+id/channelLabel"
+                        android:text="Telnet  ·  23" />
+                </LinearLayout>
+            </LinearLayout>
+            <LinearLayout
+                android:orientation="vertical"
+                android:id="@+id/installPage"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+                <LinearLayout style="@style/Panel">
+                    <TextView style="@style/Heading"
+                        android:text="安装包" />
+                    <TextView style="@style/Label"
+                        android:textIsSelectable="true"
+                        android:id="@+id/tvSelectedFile"
+                        android:text="未选择文件" />
+                    <Button style="@style/Action.Soft"
+                        android:id="@+id/btnPickApk"
+                        android:text="选择本地 APK" />
+                    <Button style="@style/Action"
+                        android:textSize="17sp"
+                        android:minHeight="62dp"
+                        android:id="@+id/btnInstall"
+                        android:text="推送并安装" />
+                </LinearLayout>
+                <Button style="@style/Action.Soft"
+                    android:id="@+id/toggleOptions"
+                    android:text="传输与安装选项  ＋" />
+                <LinearLayout style="@style/Panel"
+                    android:visibility="gone"
+                    android:id="@+id/options">
+                    <TextView style="@style/Heading"
+                        android:text="安装通道" />
+                    <RadioGroup
+                        android:orientation="horizontal"
+                        android:id="@+id/rgMode"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+                        <RadioButton
+                            android:layout_height="48dp"
+                            android:layout_width="0dp"
+                            android:layout_weight="1"
+                            android:id="@+id/rbTelnet"
+                            android:text="Telnet" />
+                        <RadioButton
+                            android:layout_height="48dp"
+                            android:layout_width="0dp"
+                            android:layout_weight="1"
+                            android:id="@+id/rbAdb"
+                            android:text="ADB" />
+                    </RadioGroup>
+                    <TextView style="@style/Label"
+                        android:text="车机端口" />
+                    <EditText style="@style/Field"
+                        android:hint="23"
+                        android:inputType="number"
+                        android:id="@+id/etCarPort" />
+                    <LinearLayout
+                        android:orientation="vertical"
+                        android:id="@+id/layoutTelnetHttp"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+                        <TextView style="@style/Label"
+                            android:text="手机地址" />
+                        <EditText style="@style/Field"
+                            android:hint="自动匹配本机地址"
+                            android:inputType="textVisiblePassword|textNoSuggestions"
+                            android:id="@+id/etPhoneIp" />
+                        <TextView style="@style/Label"
+                            android:text="手机 HTTP 端口" />
+                        <LinearLayout
+                            android:orientation="horizontal"
+                            android:gravity="center_vertical"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content">
+                            <EditText style="@style/Field"
+                                android:hint="8088"
+                                android:inputType="number"
+                                android:layout_width="0dp"
+                                android:layout_weight="1"
+                                android:id="@+id/etHttpPort" />
+                            <Button style="@style/Action.Soft"
+                                android:layout_width="0dp"
+                                android:layout_weight="1"
+                                android:layout_marginStart="8dp"
+                                android:id="@+id/btnRefreshIp"
+                                android:text="刷新地址" />
+                        </LinearLayout>
+                    </LinearLayout>
+                    <TextView style="@style/Label"
+                        android:text="安装用户（可选）" />
+                    <EditText style="@style/Field"
+                        android:hint="留空使用系统默认值"
+                        android:inputType="number"
+                        android:id="@+id/etUserId" />
+                    <CheckBox
+                        android:minHeight="48dp"
+                        android:id="@+id/cbCleanup"
+                        android:text="安装后清理车机临时文件"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content" />
+                </LinearLayout>
+            </LinearLayout>
+            <LinearLayout
+                android:orientation="vertical"
+                android:visibility="gone"
+                android:id="@+id/morePage"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+                <LinearLayout style="@style/Panel">
+                    <TextView style="@style/Heading"
+                        android:text="悬浮窗权限" />
+                    <TextView style="@style/Label"
+                        android:text="从车机已安装的应用中选择一个，确认后授权。需要车机已授权的 ADB 连接。" />
+                    <TextView style="@style/Label"
+                        android:text="车机 ADB 端口" />
+                    <EditText style="@style/Field"
+                        android:hint="5555"
+                        android:inputType="number"
+                        android:id="@+id/overlayPort"
+                        android:text="5555" />
+                    <Button style="@style/Action"
+                        android:id="@+id/btnOverlay"
+                        android:text="选择车机应用" />
+                    <TextView style="@style/Label"
+                        android:textIsSelectable="true"
+                        android:id="@+id/overlayResult"
+                        android:text="仅处理用户 0，不会重启应用。" />
+                </LinearLayout>
+                <LinearLayout style="@style/Panel"
+                    android:id="@+id/layoutAdbControl">
+                    <TextView style="@style/Heading"
+                        android:text="ADB 辅助" />
+                    <TextView style="@style/Label"
+                        android:id="@+id/tvAdbStatus"
+                        android:text="通过 Telnet 23 查询或控制车机 ADB。" />
+                    <Button style="@style/Action.Soft"
+                        android:id="@+id/btnQueryAdb"
+                        android:text="查询 ADB 状态" />
+                    <LinearLayout
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+                        <Button style="@style/Action.Soft"
+                            android:layout_width="0dp"
+                            android:layout_weight="1"
+                            android:id="@+id/btnEnableAdb"
+                            android:text="开启 ADB" />
+                        <Button style="@style/Action.Soft"
+                            android:layout_width="0dp"
+                            android:layout_weight="1"
+                            android:layout_marginStart="8dp"
+                            android:id="@+id/btnDisableAdb"
+                            android:text="关闭 ADB" />
+                    </LinearLayout>
+                </LinearLayout>
+                <Button style="@style/Action.Soft"
+                    android:id="@+id/btnLocal"
+                    android:text="手机无线调试配对" />
+                <TextView style="@style/Label"
+                    android:text="手机配对仅用于查找热点设备。" />
+            </LinearLayout>
+            <Button style="@style/Action.Soft"
+                android:visibility="gone"
+                android:id="@+id/cancelTask"
+                android:text="取消当前任务" />
+            <LinearLayout style="@style/Panel"
+                android:background="@drawable/ink"
+                android:paddingTop="8dp">
+                <LinearLayout
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content">
+                    <TextView style="@style/Heading"
+                        android:textColor="#FFFFFF"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
+                        android:text="操作记录" />
+                    <Button style="@style/Action.Soft"
+                        android:layout_width="wrap_content"
+                        android:minHeight="48dp"
+                        android:layout_marginTop="0dp"
+                        android:id="@+id/btnClearLog"
+                        android:text="清空" />
+                </LinearLayout>
+                <ScrollView
+                    android:layout_height="154dp"
+                    android:nestedScrollingEnabled="true"
+                    android:id="@+id/scrollLog"
+                    android:layout_width="match_parent">
+                    <TextView style="@style/Label"
+                        android:textColor="#C6EAE4"
+                        android:fontFamily="monospace"
+                        android:textSize="13sp"
+                        android:textIsSelectable="true"
+                        android:id="@+id/tvLog" />
+                </ScrollView>
+            </LinearLayout>
+        </LinearLayout>
+    </androidx.core.widget.NestedScrollView>
 </LinearLayout>

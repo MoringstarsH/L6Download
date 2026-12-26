@@ -1,31 +1,27 @@
-# L6Download
+# L6Download 1.4.0
 
-专为 **2023 款吉利银河 L6（Flyme Auto 2.3.1 / Android 11）** 打造的极简手机端无线 APK 推送安装工具。支持通过同一局域网（手机热点或车机 Wi-Fi）直接从手机本地选择 `.apk` 推送并安装到车机。
+Android 手机端车机 APK 安装工具。面向银河 L6 的局域网使用场景。请在驻车时操作，仅连接本人管理的车机。Telnet 和本地 HTTP 不加密，请使用可信的隔离网络。
 
-## 核心特性（v1.3.1）
+## 安装 APK
 
-- **双通道支持（IPv6 / IPv4 双栈）**：
-  - **Telnet + 手机本地 HTTP 传包（默认端口 23，免 ADB 授权弹窗）**：安装时在手机端临时启动双栈 HTTP 服务（`[::]:8088`），车机通过 `curl -g -fSL` / `wget` 高速拉包，传完自动关闭服务。
-  - **无线 ADB 模式（默认端口 5555）**：集成纯 Kotlin/Java 库 `dev.mobile:dadb`，自动生成并持久化本地 RSA 密钥，通过 ADB sync 流式推送 APK。
-- **内置免装 Shizuku 本机无线调试 + 热点设备分组弹窗**：
-  - 集成 `libadb-android` + Conscrypt TLS 1.3，直接通过 Android 11+ 系统自带「开发者选项 → 无线调试」获取 `shell` 权限读取热点邻居表（无需额外安装 Shizuku、无需 Root）。
-  - 弹窗按设备 MAC（附带局域网 IPv4 和网口名）分组展示全部**公网 IPv6（自动过滤 `fe80::`）**并并发探测目标端口延迟；点选后自动填入车机 IP、刷新本机 IPv6 并立即自动测试连接。
-- **Flyme Auto 专属安装绕过与防翻车校验**：
-  - 安装前校验车机端 `/data/local/tmp/target.apk` 是否存在且 `>= 100KB`。
-  - 使用 shell 变量拼接绕过车机关键字拦截：`a=in; b=stall; /system/bin/pm ${a}${b} [--user N] -r -t /data/local/tmp/target.apk`。
-  - 针对车机 80 列 Telnet PTY 回显折行与大小写转换做了专项修复，支持可选 `--user` 参数与安装后自动清理临时文件。
-- **现代 Android 存储适配**：使用系统 SAF (`ACTION_OPEN_DOCUMENT`) + `ContentResolver` 流式读取，适配 Android 11+ 分区存储。
+首页默认使用 Telnet，保留上次保存的安装通道。填写车机地址或选择热点设备，测试连接后选择手机上的 APK，再点「推送并安装」。展开「传输与安装选项」可调整端口、手机地址、安装用户、临时文件清理和 ADB 备用通道。两页共用车机地址和操作记录。
 
-## 本地编译
+## 更多能力
 
-环境要求：JDK 17 + Android SDK（`compileSdk 34` / `build-tools 34.0.0`）。
+- 「选择车机应用」通过已授权的车机 ADB 连接读取用户 0 的包名和 UID。手机本机调试配对不等于车机授权。仅有 Telnet 时此功能无法使用。
+- 搜索包名后点选一个应用。确认框显示完整包名、版本、UID、目标 SDK、车机地址、ADB 身份和当前悬浮窗状态。只选择你信任的应用。
+- 使用现有 ADB 身份（shell 或 root），不提权。确认前后核对用户、设备和包身份，要求应用声明悬浮窗权限。已允许的应用不重复写入。
+- 点击「仅允许此应用」只改这个包的悬浮窗 AppOp。关闭会话并新建连接，回读为 allow 才报告成功。写后失联会标记结果未确认，不自动重试。不会修改相机或日志权限，不会强停应用。
+- AppOps 回读无法证明车机实际显示效果或重启后的状态。如应用缓存了旧状态，可手动重新打开。车机 ADB 状态管理、手机本机配对和悬浮窗授权是独立操作。
 
-```bash
-# 在项目根目录配置 local.properties（或直接用 Android Studio 打开）
-echo "sdk.dir=/path/to/your/Android/Sdk" > local.properties
+## 编译及验证
 
-# 编译 Debug APK
-./gradlew assembleDebug
+使用 JDK 17、Android SDK Platform 34、Build Tools 34.0.0 和项目自带的 Gradle 8.5 Wrapper。Windows PowerShell 下执行
+
+```powershell
+.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug
 ```
 
-产物位于 `app/build/outputs/apk/debug/app-debug.apk`。
+Linux 下使用 `./gradlew :app:testDebugUnitTest :app:assembleDebug`。调试包位于 `app/build/outputs/apk/debug/app-debug.apk`。正式包需要原签名和私有的签名配置。不要把密钥或密码放入仓库。
+
+验收时分别检查首页默认通道、展开参数、切页保留地址、文件选择、任务取消和失败提示。悬浮窗先用测试设备和测试包验证同前缀包名、用户切换、拒绝授权、断线及已允许场景。确认其他应用和其他权限保持原状。
