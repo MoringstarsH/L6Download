@@ -10,7 +10,11 @@ internal data class OverlayTarget(
     val port: Int
 ) {
     val channelName: String
-        get() = if (mode == ConnectionMode.ADB) "ADB" else "Telnet"
+        get() = when (mode) {
+            ConnectionMode.CAR_HELPER -> "车机插件"
+            ConnectionMode.ADB -> "ADB"
+            ConnectionMode.TELNET_HTTP -> "Telnet"
+        }
 }
 
 internal data class InstalledPackage(val name: String, val uid: Int)

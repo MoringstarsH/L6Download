@@ -103,7 +103,9 @@ class LogBuffer(
             return msg.startsWith("[HTTP] 传输进度:") ||
                 msg.startsWith("[HTTP] 已发送:") ||
                 msg.startsWith("[ADB] 推送进度:") ||
-                msg.startsWith("[ADB] 已推送:")
+                msg.startsWith("[ADB] 已推送:") ||
+                msg.startsWith("[插件] 上传进度:") ||
+                msg.startsWith("[插件] 已上传:")
         }
 
         private fun isProgressLine(formattedLine: String): Boolean {

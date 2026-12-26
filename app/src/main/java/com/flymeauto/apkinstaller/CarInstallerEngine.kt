@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 enum class ConnectionMode {
+    CAR_HELPER,
     ADB,
     TELNET_HTTP
 }
@@ -47,7 +48,8 @@ data class InstallConfig(
     val userId: String,
     val cleanupAfterInstall: Boolean,
     val preferredIface: String? = null,
-    val phoneIpManuallyEdited: Boolean = false
+    val phoneIpManuallyEdited: Boolean = false,
+    val helperToken: String? = null
 )
 
 data class InstallExecutionResult(
@@ -125,7 +127,8 @@ class CarInstallerEngine internal constructor(
     private val onResourceOpened: (Closeable) -> Unit = {},
     private val onResourceClosed: (Closeable) -> Unit = {},
     private val onSecretRegistered: (String) -> Unit = {},
-    private val onSecretUnregistered: (String) -> Unit = {}
+    private val onSecretUnregistered: (String) -> Unit = {},
+    private val carHelperClient: CarHelperClient = CarHelperClient()
 ) {
     constructor(
         context: Context,
@@ -193,19 +196,109 @@ class CarInstallerEngine internal constructor(
         val carDisplay = "${LocalApkHttpServer.formatHostForUrl(cleanCarHost)}:${config.carPort}"
         val ipVer = if (LocalApkHttpServer.isIpv6(cleanCarHost)) "IPv6" else "IPv4"
 
+        val modeLabel = when (config.mode) {
+            ConnectionMode.CAR_HELPER -> "车机插件 L6Helper（免远程 ADB）"
+            ConnectionMode.ADB -> "无线 ADB"
+            ConnectionMode.TELNET_HTTP -> "Telnet + HTTP 传包"
+        }
         log("========================================")
-        log("开始任务 #$taskId | 模式: ${if (config.mode == ConnectionMode.ADB) "无线 ADB" else "Telnet + HTTP 传包"} ($ipVer)")
+        log("开始任务 #$taskId | 模式: $modeLabel ($ipVer)")
         log("目标车机: $carDisplay")
         log("所选 APK: ${config.apkName} (${formatSize(config.apkSize)})")
-        log("本次临时路径: $remoteApkPath")
+        if (config.mode != ConnectionMode.CAR_HELPER) {
+            log("本次临时路径: $remoteApkPath")
+        }
         if (config.userId.isNotBlank()) {
             log("指定 --user: ${config.userId}")
         }
 
         val normalizedConfig = config.copy(carIp = cleanCarHost)
         return when (normalizedConfig.mode) {
+            ConnectionMode.CAR_HELPER -> runCarHelperFlow(normalizedConfig)
             ConnectionMode.ADB -> runAdbFlow(normalizedConfig, remoteApkPath)
             ConnectionMode.TELNET_HTTP -> runTelnetHttpFlow(normalizedConfig, remoteApkPath)
+        }
+    }
+
+    private fun runCarHelperFlow(config: InstallConfig): InstallExecutionResult {
+        val token = config.helperToken?.trim().orEmpty()
+        if (token.length < 32) {
+            val msg = "尚未与车机插件完成配对，请先在「更多能力 → 车机插件（L6Helper）」输入 6 位配对码完成绑定。"
+            log("[插件] ❌ $msg")
+            return InstallExecutionResult(
+                outcome = InstallOutcome.FAILED,
+                stage = InstallStage.CONNECT,
+                message = msg,
+                remotePath = null,
+                installInvoked = false
+            )
+        }
+
+        onSecretRegistered(token)
+        try {
+            checkNotCancelled()
+            val res = carHelperClient.installApk(
+                rawHost = config.carIp,
+                port = config.carPort,
+                token = token,
+                apkName = config.apkName,
+                openStream = { openApkStream(config) },
+                isCancelled = isCancelled,
+                log = log
+            )
+            if (res.output.isNotBlank()) {
+                res.output.lines().forEach { line ->
+                    if (line.isNotBlank()) log("[车机] $line")
+                }
+            }
+            return if (res.ok) {
+                log("[插件] ✅ 安装成功（通道=${res.via}，SHA-256 校验通过，临时文件已清理=${res.cleanedUp}）")
+                InstallExecutionResult(
+                    outcome = InstallOutcome.SUCCESS,
+                    stage = InstallStage.INSTALL,
+                    message = "车机插件安装成功（via ${res.via.ifBlank { "adb_shell" }}）",
+                    remotePath = null,
+                    installInvoked = true,
+                    cleanupAttempted = true,
+                    cleanupSucceeded = res.cleanedUp
+                )
+            } else {
+                val detail = res.error.ifBlank { res.output.ifBlank { "退出码 ${res.exitCode}" } }
+                log("[插件] ❌ 安装失败: $detail")
+                InstallExecutionResult(
+                    outcome = InstallOutcome.FAILED,
+                    stage = InstallStage.INSTALL,
+                    message = "车机插件安装失败: $detail",
+                    remotePath = null,
+                    installInvoked = res.exitCode != -1,
+                    cleanupAttempted = true,
+                    cleanupSucceeded = res.cleanedUp
+                )
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: CarHelperApiException) {
+            val msg = "车机插件拒绝或返回异常 (HTTP ${e.statusCode}): ${e.message}"
+            log("[插件] ❌ $msg")
+            return InstallExecutionResult(
+                outcome = InstallOutcome.FAILED,
+                stage = if (e.statusCode == 401 || e.statusCode == 403) InstallStage.CONNECT else InstallStage.TRANSFER,
+                message = msg,
+                remotePath = null,
+                installInvoked = false
+            )
+        } catch (e: Exception) {
+            val msg = "车机插件传输或安装异常: ${e.message ?: e.javaClass.simpleName}"
+            log("[插件] ❌ $msg")
+            return InstallExecutionResult(
+                outcome = InstallOutcome.FAILED,
+                stage = InstallStage.TRANSFER,
+                message = msg,
+                remotePath = null,
+                installInvoked = false
+            )
+        } finally {
+            onSecretUnregistered(token)
         }
     }
 

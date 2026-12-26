@@ -9,18 +9,26 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal sealed class OverlayScreen {
     object Idle : OverlayScreen()
     data class Apps(val target: OverlayTarget, val items: List<InstalledPackage>) : OverlayScreen()
+    data class CarHelperApps(val target: OverlayTarget, val items: List<CarHelperAppInfo>) : OverlayScreen()
     data class Confirm(val target: OverlayTarget, val snapshot: OverlaySnapshot) : OverlayScreen()
     data class Message(val text: String) : OverlayScreen()
 }
 
 internal class OverlayController(
     private val application: Application,
-    private val coordinator: TaskCoordinator
+    private val coordinator: TaskCoordinator,
+    private val helperClient: CarHelperClient = CarHelperClient()
 ) {
     val screen = MutableStateFlow<OverlayScreen>(OverlayScreen.Idle)
 
-    fun load(target: OverlayTarget) = run(target, "读取已安装应用") { access, _ ->
-        OverlayScreen.Apps(target, access.list())
+    fun load(target: OverlayTarget) {
+        if (target.mode == ConnectionMode.CAR_HELPER) {
+            loadViaCarHelper(target)
+            return
+        }
+        run(target, "读取已安装应用") { access, _ ->
+            OverlayScreen.Apps(target, access.list())
+        }
     }
 
     fun preview(target: OverlayTarget, app: InstalledPackage) = run(target, "核对应用权限") { access, ctx ->
@@ -32,6 +40,66 @@ internal class OverlayController(
 
     fun grant(target: OverlayTarget, before: OverlaySnapshot) = run(target, "授权并重新连接验证", true) { access, ctx ->
         OverlayScreen.Message(access.grant(before, ctx.log))
+    }
+
+    fun setCarHelperOverlay(target: OverlayTarget, app: CarHelperAppInfo, allow: Boolean) {
+        coordinator.launchExclusive("正在通过车机插件设置悬浮窗…", cancellable = false) { ctx ->
+            val pairing = CarHelperStore(application).load()
+            if (pairing == null) {
+                val msg = "尚未配对车机插件，请先在「车机插件（L6Helper）」完成 6 位配对码绑定。"
+                ctx.log("[悬浮窗] $msg")
+                screen.value = OverlayScreen.Message(msg)
+                return@launchExclusive
+            }
+            ctx.registerSecret(pairing.token)
+            screen.value = OverlayScreen.Message("正在设置 ${app.label} 悬浮窗权限并回读验证…")
+            try {
+                val res = helperClient.setOverlay(target.host, target.port, pairing.token, app.packageName, allow)
+                val summary = "${app.label} (${app.packageName})\n" +
+                    "修改前 ${res.beforeMode} → 回读后 ${res.afterMode}\n" +
+                    if (res.ok && res.verified) {
+                        "已生效（通道 ${res.via}）。如应用仍提示未授权，请重新打开应用。"
+                    } else {
+                        "未生效：${res.message}"
+                    }
+                ctx.log("[悬浮窗] (车机插件) $summary")
+                screen.value = OverlayScreen.Message(summary)
+            } catch (e: Exception) {
+                val msg = "车机插件设置悬浮窗失败：${e.message ?: e.javaClass.simpleName}"
+                ctx.log("[悬浮窗] $msg")
+                screen.value = OverlayScreen.Message(msg)
+            } finally {
+                ctx.unregisterSecret(pairing.token)
+            }
+        }
+    }
+
+    private fun loadViaCarHelper(target: OverlayTarget) {
+        coordinator.launchExclusive("正在从车机插件读取第三方应用…", cancellable = true) { ctx ->
+            val pairing = CarHelperStore(application).load()
+            if (pairing == null) {
+                val msg = "尚未配对车机插件，请先在「车机插件（L6Helper）」完成 6 位配对码绑定。"
+                ctx.log("[悬浮窗] $msg")
+                screen.value = OverlayScreen.Message(msg)
+                return@launchExclusive
+            }
+            ctx.registerSecret(pairing.token)
+            screen.value = OverlayScreen.Message("正在读取车机第三方应用及当前悬浮窗状态…")
+            try {
+                val apps = helperClient.listApps(target.host, target.port, pairing.token)
+                ctx.log("[悬浮窗] (车机插件) 已读取 ${apps.size} 个第三方应用")
+                screen.value = OverlayScreen.CarHelperApps(target, apps)
+            } catch (e: CancellationException) {
+                screen.value = OverlayScreen.Idle
+                throw e
+            } catch (e: Exception) {
+                val msg = "读取车机插件应用列表失败：${e.message ?: e.javaClass.simpleName}"
+                ctx.log("[悬浮窗] $msg")
+                screen.value = if (ctx.isCancelled()) OverlayScreen.Idle else OverlayScreen.Message(msg)
+            } finally {
+                ctx.unregisterSecret(pairing.token)
+            }
+        }
     }
 
     private fun run(
@@ -86,6 +154,7 @@ internal class OverlayController(
                                 }
                             }.also { ctx.registerResource(it) }
                         }
+                        ConnectionMode.CAR_HELPER -> error("CAR_HELPER 应走专用 HTTP API 路径")
                     }
                 }
                 sessionAccess = access

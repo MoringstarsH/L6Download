@@ -314,16 +314,35 @@
                         <RadioButton
                             android:layout_height="48dp"
                             android:layout_width="0dp"
+                            android:layout_weight="1.2"
+                            android:id="@+id/rbCarHelper"
+                            android:text="车机插件" />
+                        <RadioButton
+                            android:layout_height="48dp"
+                            android:layout_width="0dp"
                             android:layout_weight="1"
                             android:id="@+id/rbTelnet"
                             android:text="Telnet" />
                         <RadioButton
                             android:layout_height="48dp"
                             android:layout_width="0dp"
-                            android:layout_weight="1"
+                            android:layout_weight="0.9"
                             android:id="@+id/rbAdb"
                             android:text="ADB" />
                     </RadioGroup>
+                    <LinearLayout
+                        android:orientation="vertical"
+                        android:visibility="gone"
+                        android:id="@+id/layoutCarHelperHint"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+                        <TextView style="@style/Label"
+                            android:id="@+id/tvCarHelperHint"
+                            android:text="推荐通道（免远程 ADB）：通过车机插件 L6Helper 直接流式校验上传并调用 EVCC 本机 ADB Shell 安装。" />
+                        <Button style="@style/Action.Soft"
+                            android:id="@+id/btnOpenHelperFromOptions"
+                            android:text="前往配对 / 安装车机插件" />
+                    </LinearLayout>
                     <TextView style="@style/Label"
                         android:text="车机端口" />
                     <EditText style="@style/Field"
@@ -375,6 +394,52 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content" />
                 </LinearLayout>
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:layout_marginTop="10dp"
+                    android:minHeight="72dp"
+                    android:background="@drawable/apk_row"
+                    android:padding="14dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:foreground="?attr/selectableItemBackground"
+                    android:id="@+id/openHelperQuick">
+                    <ImageView
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:src="@drawable/ic_terminal"
+                        android:importantForAccessibility="no" />
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:layout_marginStart="14dp"
+                        android:layout_weight="1">
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="车机插件（L6Helper · 免远程 ADB）"
+                            android:textSize="15sp"
+                            android:textColor="#131E32"
+                            android:textStyle="bold" />
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="部署插件、6 位码配对与查看 EVCC 本机 ADB Shell"
+                            android:textSize="12sp"
+                            android:textColor="#60718B"
+                            android:layout_marginTop="3dp"
+                            android:id="@+id/tvHelperQuickSummary" />
+                    </LinearLayout>
+                    <ImageView
+                        android:layout_width="18dp"
+                        android:layout_height="18dp"
+                        android:src="@drawable/ic_next"
+                        android:importantForAccessibility="no" />
+                </LinearLayout>
             </LinearLayout>
             <LinearLayout
                 android:orientation="vertical"
@@ -387,6 +452,36 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical">
+                    <TextView style="@style/ToolGroup" android:text="车机插件（推荐）" />
+                    <LinearLayout style="@style/ToolRow"
+                        android:id="@+id/openCarHelper"
+                        android:orientation="horizontal">
+                        <ImageView
+                            android:layout_width="23dp"
+                            android:layout_height="23dp"
+                            android:importantForAccessibility="no"
+                            android:src="@drawable/ic_terminal" />
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:layout_marginStart="14dp"
+                            android:orientation="vertical">
+                            <TextView style="@style/Heading"
+                                android:textSize="16sp"
+                                android:text="车机插件（L6Helper）" />
+                            <TextView style="@style/Label"
+                                android:textSize="13sp"
+                                android:layout_marginTop="3dp"
+                                android:id="@+id/tvHelperMenuSummary"
+                                android:text="安装与拉起车机端插件、配对及 EVCC 本机 ADB Shell" />
+                        </LinearLayout>
+                        <ImageView
+                            android:layout_width="17dp"
+                            android:layout_height="17dp"
+                            android:importantForAccessibility="no"
+                            android:src="@drawable/ic_next" />
+                    </LinearLayout>
                     <TextView style="@style/ToolGroup" android:text="应用管理" />
                     <LinearLayout style="@style/ToolRow"
                         android:id="@+id/openOverlay"
@@ -443,6 +538,116 @@
                     android:textStyle="normal"
                     android:minHeight="56dp"
                     android:visibility="gone" />
+                <LinearLayout style="@style/Panel"
+                    android:visibility="gone"
+                    android:id="@+id/carHelperPanel">
+                    <TextView style="@style/Heading"
+                        android:text="车机插件（L6Helper）" />
+                    <TextView style="@style/Label"
+                        android:id="@+id/tvHelperPairState"
+                        android:text="当前未配对。首次使用请先通过 Telnet 安装并拉起车机插件，再输入车机屏幕 6 位配对码。" />
+                    <TextView style="@style/Label"
+                        android:textStyle="bold"
+                        android:textColor="#14283B"
+                        android:layout_marginTop="12dp"
+                        android:text="1. 配对与通道绑定（默认端口 18623）" />
+                    <LinearLayout
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+                        <EditText style="@style/Field"
+                            android:layout_width="0dp"
+                            android:layout_weight="0.9"
+                            android:hint="18623"
+                            android:inputType="number"
+                            android:id="@+id/etHelperPort" />
+                        <EditText style="@style/Field"
+                            android:layout_width="0dp"
+                            android:layout_weight="1.3"
+                            android:layout_marginStart="8dp"
+                            android:hint="输入车机 6 位配对码"
+                            android:inputType="number"
+                            android:maxLength="6"
+                            android:id="@+id/etHelperPairCode" />
+                    </LinearLayout>
+                    <LinearLayout
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+                        <Button style="@style/Action"
+                            android:layout_width="0dp"
+                            android:layout_weight="1"
+                            android:id="@+id/btnHelperPair"
+                            android:text="配对绑定" />
+                        <Button style="@style/Action.Soft"
+                            android:layout_width="0dp"
+                            android:layout_weight="1"
+                            android:layout_marginStart="8dp"
+                            android:id="@+id/btnHelperUnpair"
+                            android:text="解除配对" />
+                    </LinearLayout>
+                    <Button style="@style/Action.Soft"
+                        android:id="@+id/btnUseCarHelperChannel"
+                        android:text="切换首页为「车机插件（推荐）」通道" />
+
+                    <TextView style="@style/Label"
+                        android:textStyle="bold"
+                        android:textColor="#14283B"
+                        android:layout_marginTop="16dp"
+                        android:text="2. 车机 EVCC 本机 ADB Shell 状态" />
+                    <TextView style="@style/Label"
+                        android:textIsSelectable="true"
+                        android:id="@+id/tvHelperStatus"
+                        android:text="车机插件状态：未查询（请先配对绑定）" />
+                    <LinearLayout
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+                        <Button style="@style/Action.Soft"
+                            android:layout_width="0dp"
+                            android:layout_weight="1"
+                            android:id="@+id/btnHelperRefreshStatus"
+                            android:text="刷新状态" />
+                        <Button style="@style/Action.Soft"
+                            android:layout_width="0dp"
+                            android:layout_weight="1.2"
+                            android:layout_marginStart="8dp"
+                            android:id="@+id/btnHelperEnsureAdb"
+                            android:text="初始化/刷新 ADB Shell" />
+                    </LinearLayout>
+
+                    <TextView style="@style/Label"
+                        android:textStyle="bold"
+                        android:textColor="#14283B"
+                        android:layout_marginTop="16dp"
+                        android:text="3. 首次部署与拉起（走 Telnet+HTTP 通道）" />
+                    <TextView style="@style/Label"
+                        android:id="@+id/tvPluginApkInfo"
+                        android:text="尚未选择车机插件 APK（安装前自动核对包名 com.flymeauto.carhelper）" />
+                    <LinearLayout
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+                        <Button style="@style/Action.Soft"
+                            android:layout_width="0dp"
+                            android:layout_weight="1"
+                            android:id="@+id/btnPickPluginApk"
+                            android:text="选择插件 APK" />
+                        <Button style="@style/Action.Soft"
+                            android:layout_width="0dp"
+                            android:layout_weight="1"
+                            android:layout_marginStart="8dp"
+                            android:id="@+id/btnInstallPluginApk"
+                            android:text="Telnet 安装插件" />
+                    </LinearLayout>
+                    <Button style="@style/Action.Soft"
+                        android:id="@+id/btnLaunchPluginOnCar"
+                        android:text="一键拉起车机插件界面" />
+                </LinearLayout>
                 <LinearLayout style="@style/Panel"
                     android:visibility="gone"
                     android:id="@+id/overlayPanel">

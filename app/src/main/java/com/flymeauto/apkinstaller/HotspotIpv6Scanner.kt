@@ -279,8 +279,13 @@ object HotspotIpv6Scanner {
         val ipVer = if (LocalApkHttpServer.isIpv6(cleanHost)) "IPv6" else "IPv4"
         val display = "${LocalApkHttpServer.formatHostForUrl(cleanHost)}:$port"
 
+        val modeName = when (mode) {
+            ConnectionMode.CAR_HELPER -> "车机插件 L6Helper"
+            ConnectionMode.ADB -> "无线 ADB"
+            ConnectionMode.TELNET_HTTP -> "Telnet"
+        }
         log("========================================")
-        log("[测试] 开始测试 $ipVer 连接: $display (${if (mode == ConnectionMode.ADB) "无线 ADB" else "Telnet"})")
+        log("[测试] 开始测试 $ipVer 连接: $display ($modeName)")
 
         val addr: InetAddress = try {
             InetAddress.getByName(cleanHost)
@@ -304,6 +309,35 @@ object HotspotIpv6Scanner {
         }
 
         return when (mode) {
+            ConnectionMode.CAR_HELPER -> {
+                try {
+                    val client = CarHelperClient()
+                    val health = client.health(cleanHost, port)
+                    if (health.service != "l6helper") {
+                        log("[测试] ⚠️ 端口 $port 可达，但返回服务标识不匹配 (${health.service})。")
+                        return false
+                    }
+                    log("[测试] ✅ 车机插件健康检查通过：L6Helper v${health.pluginVersion} (协议 v${health.protocolVersion})")
+                    val saved = CarHelperStore(context).load()
+                    if (saved != null && saved.token.length >= 32) {
+                        try {
+                            val st = client.status(cleanHost, port, saved.token)
+                            log("[测试] ✅ 已配对凭证校验通过！\n${st.toDisplaySummary()}")
+                            true
+                        } catch (e: CarHelperApiException) {
+                            log("[测试] ⚠️ 插件服务可达，但当前 Bearer Token 失效 (HTTP ${e.statusCode})，请在「更多能力 → 车机插件」重新输入 6 位配对码。")
+                            false
+                        }
+                    } else {
+                        log("[测试] ℹ️ 插件服务可达，尚未配对；请前往「更多能力 → 车机插件」输入车机屏幕 6 位配对码完成绑定。")
+                        true
+                    }
+                } catch (e: Exception) {
+                    log("[测试] ❌ 车机插件健康检查失败: ${e.message}")
+                    false
+                }
+            }
+
             ConnectionMode.TELNET_HTTP -> {
                 try {
                     TelnetClient(cleanHost, port, connectTimeoutMs = 5000).use { telnet ->
