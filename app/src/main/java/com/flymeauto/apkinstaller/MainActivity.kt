@@ -1,0 +1,713 @@
+package com.flymeauto.apkinstaller
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.provider.Settings
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.view.View
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.ViewModelProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var rgMode: RadioGroup
+    private lateinit var rbAdb: RadioButton
+    private lateinit var rbTelnet: RadioButton
+    private lateinit var etCarIp: EditText
+    private lateinit var etCarPort: EditText
+    private lateinit var btnScanHotspot: Button
+    private lateinit var btnTestConn: Button
+    private lateinit var layoutTelnetHttp: LinearLayout
+    private lateinit var layoutAdbControl: LinearLayout
+    private lateinit var tvAdbStatus: TextView
+    private lateinit var btnQueryAdb: Button
+    private lateinit var btnEnableAdb: Button
+    private lateinit var btnDisableAdb: Button
+    private lateinit var etPhoneIp: EditText
+    private lateinit var etHttpPort: EditText
+    private lateinit var btnRefreshIp: Button
+    private lateinit var btnPickApk: Button
+    private lateinit var tvSelectedFile: TextView
+    private lateinit var etUserId: EditText
+    private lateinit var cbCleanup: CheckBox
+    private lateinit var btnInstall: Button
+    private lateinit var btnClearLog: Button
+    private lateinit var scrollLog: ScrollView
+    private lateinit var tvLog: TextView
+
+    private lateinit var viewModel: InstallerViewModel
+    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private var suppressPhoneIpWatcher = false
+    private var phoneIpManuallyEdited = false
+    private var lastRenderedLog: String = ""
+    private var activeDialog: AlertDialog? = null
+
+    private val pickApkLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@registerForActivityResult
+        val (name, size) = queryFileMeta(uri)
+        viewModel.coordinator.updateSelectedApk(uri, name, size)
+        viewModel.coordinator.appendLog("[文件] 已选择: $name (${formatSize(size)})")
+        if (!name.lowercase().endsWith(".apk")) {
+            viewModel.coordinator.appendLog("[提示] 所选文件名未以 .apk 结尾，请确认是否为有效安装包。")
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+
+        viewModel = ViewModelProvider(this)[InstallerViewModel::class.java]
+
+        rgMode = findViewById(R.id.rgMode)
+        rbAdb = findViewById(R.id.rbAdb)
+        rbTelnet = findViewById(R.id.rbTelnet)
+        etCarIp = findViewById(R.id.etCarIp)
+        etCarPort = findViewById(R.id.etCarPort)
+        btnScanHotspot = findViewById(R.id.btnScanHotspot)
+        btnTestConn = findViewById(R.id.btnTestConn)
+        layoutTelnetHttp = findViewById(R.id.layoutTelnetHttp)
+        layoutAdbControl = findViewById(R.id.layoutAdbControl)
+        tvAdbStatus = findViewById(R.id.tvAdbStatus)
+        btnQueryAdb = findViewById(R.id.btnQueryAdb)
+        btnEnableAdb = findViewById(R.id.btnEnableAdb)
+        btnDisableAdb = findViewById(R.id.btnDisableAdb)
+        etPhoneIp = findViewById(R.id.etPhoneIp)
+        etHttpPort = findViewById(R.id.etHttpPort)
+        btnRefreshIp = findViewById(R.id.btnRefreshIp)
+        btnPickApk = findViewById(R.id.btnPickApk)
+        tvSelectedFile = findViewById(R.id.tvSelectedFile)
+        etUserId = findViewById(R.id.etUserId)
+        cbCleanup = findViewById(R.id.cbCleanup)
+        btnInstall = findViewById(R.id.btnInstall)
+        btnClearLog = findViewById(R.id.btnClearLog)
+        scrollLog = findViewById(R.id.scrollLog)
+        tvLog = findViewById(R.id.tvLog)
+
+        restorePrefs()
+        if (savedInstanceState == null && etPhoneIp.text.toString().isBlank()) {
+            refreshLocalIp(silent = true, preferredIface = viewModel.uiState.value.selectedTargetIface, forceAuto = false)
+        }
+
+        etPhoneIp.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                if (!suppressPhoneIpWatcher) {
+                    phoneIpManuallyEdited = !s.isNullOrBlank()
+                }
+            }
+        })
+
+        etCarIp.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                val current = LocalApkHttpServer.normalizeHost(s?.toString().orEmpty())
+                val trackedIp = viewModel.uiState.value.selectedTargetIp
+                if (trackedIp != null && current != trackedIp) {
+                    viewModel.coordinator.updateSelectedTargetIface(null, null)
+                }
+            }
+        })
+
+        rgMode.setOnCheckedChangeListener { _, checkedId ->
+            if (checkedId == R.id.rbAdb) {
+                layoutTelnetHttp.visibility = View.GONE
+                layoutAdbControl.visibility = View.VISIBLE
+                val currentPort = etCarPort.text.toString().trim()
+                if (currentPort.isEmpty() || currentPort == "23") {
+                    etCarPort.setText("5555")
+                }
+            } else {
+                layoutTelnetHttp.visibility = View.VISIBLE
+                layoutAdbControl.visibility = View.GONE
+                val currentPort = etCarPort.text.toString().trim()
+                if (currentPort.isEmpty() || currentPort == "5555") {
+                    etCarPort.setText("23")
+                }
+                if (!phoneIpManuallyEdited) {
+                    refreshLocalIp(silent = true, preferredIface = viewModel.uiState.value.selectedTargetIface, forceAuto = false)
+                }
+            }
+        }
+
+        btnScanHotspot.setOnClickListener { startScanHotspot() }
+        btnScanHotspot.setOnLongClickListener {
+            showLocalAdbSetupDialog()
+            true
+        }
+        btnTestConn.setOnClickListener { startTestConnection() }
+        btnQueryAdb.setOnClickListener { startAdbControlAction("query") }
+        btnEnableAdb.setOnClickListener { startAdbControlAction("enable") }
+        btnDisableAdb.setOnClickListener { startAdbControlAction("disable") }
+        btnRefreshIp.setOnClickListener {
+            phoneIpManuallyEdited = false
+            refreshLocalIp(silent = false, preferredIface = viewModel.uiState.value.selectedTargetIface, forceAuto = true)
+        }
+
+        btnPickApk.setOnClickListener {
+            pickApkLauncher.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
+        }
+
+        btnClearLog.setOnClickListener {
+            viewModel.coordinator.clearLog()
+        }
+
+        btnInstall.setOnClickListener {
+            val state = viewModel.uiState.value
+            if (state.isRunning) {
+                if (state.canCancel) {
+                    viewModel.cancelActiveTask()
+                }
+            } else {
+                startInstall()
+            }
+        }
+
+        viewModel.ensureStartupBanner()
+        observeViewModelState()
+    }
+
+    private fun observeViewModelState() {
+        uiScope.launch {
+            viewModel.uiState.collectLatest { state ->
+                val running = state.isRunning
+                btnInstall.isEnabled = !running || state.canCancel
+                btnInstall.text = state.statusText
+                btnPickApk.isEnabled = !running
+                btnScanHotspot.isEnabled = !running
+                btnTestConn.isEnabled = !running
+                rbAdb.isEnabled = !running
+                rbTelnet.isEnabled = !running
+                btnQueryAdb.isEnabled = !running
+                btnEnableAdb.isEnabled = !running
+                btnDisableAdb.isEnabled = !running
+                tvAdbStatus.text = state.adbStatusText
+
+                if (state.selectedApkUri != null) {
+                    tvSelectedFile.text = "${state.selectedApkName} (${formatSize(state.selectedApkSize)})"
+                } else {
+                    tvSelectedFile.text = "未选择文件"
+                }
+
+                if (state.logText != lastRenderedLog) {
+                    lastRenderedLog = state.logText
+                    tvLog.text = state.logText
+                    scrollLog.removeCallbacks(scrollDownRunnable)
+                    scrollLog.post(scrollDownRunnable)
+                }
+
+                val dialogEvent = state.scanDialogEvent
+                if (dialogEvent != null && !isFinishing && !isDestroyed) {
+                    viewModel.coordinator.consumeScanDialogEvent(dialogEvent.id)
+                    showGroupedHotspotDialog(dialogEvent.result, dialogEvent.targetPort)
+                }
+            }
+        }
+    }
+
+    private val scrollDownRunnable = Runnable {
+        scrollLog.fullScroll(View.FOCUS_DOWN)
+    }
+
+    private fun startScanHotspot() {
+        if (viewModel.coordinator.isTaskRunning()) return
+        val port = etCarPort.text.toString().trim().toIntOrNull()
+            ?: if (rbTelnet.isChecked) 23 else 5555
+        val savedLocalAdbPort = getSharedPreferences("flyme_installer_prefs", Context.MODE_PRIVATE)
+            .getInt("local_adb_conn_port", -1)
+            .takeIf { it in 1..65535 }
+        viewModel.startScanHotspot(port, savedLocalAdbPort)
+    }
+
+    /**
+     * 按设备分组展示热点下的所有公网 IPv6（已过滤 fe80::），标出端口可达状态；
+     * 点选任意 IPv6 后保留其所属网口并自动填入车机 IP + 按网口/路由刷新本机地址 + 自动执行连接测试。
+     */
+    private fun showGroupedHotspotDialog(result: HotspotScanResult, targetPort: Int) {
+        activeDialog?.dismiss()
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(8))
+        }
+
+        val statusBanner = TextView(this).apply {
+            textSize = 12f
+            setPadding(0, 0, 0, dp(8))
+            text = if (result.usedLocalAdb) {
+                "🟢 已通过内置本机无线调试读取（免装 Shizuku），已过滤 fe80:: 链路地址。"
+            } else {
+                "🟠 当前未连接本机无线调试（仅免权限探测）。若扫不到设备，请点下方「本机调试授权」完成一次性配对。"
+            }
+            setTextColor(if (result.usedLocalAdb) Color.parseColor("#1B5E20") else Color.parseColor("#E65100"))
+        }
+        root.addView(statusBanner)
+
+        var dialogRef: AlertDialog? = null
+
+        if (result.devices.isEmpty()) {
+            val emptyTv = TextView(this).apply {
+                text = "未扫描到热点内设备的公网 IPv6 地址。\n\n" +
+                    "原因：Android 11+ 会拦截未授权 App 读取热点邻居表。\n" +
+                    "解决方法：点下方「本机调试授权」，在手机「开发者选项 → 无线调试」用 6 位配对码完成一次配对（无需安装 Shizuku、无需 Root），之后即可列出全部热点设备和它们的多个公网 IPv6。"
+                textSize = 13f
+                setPadding(0, dp(4), 0, dp(8))
+            }
+            root.addView(emptyTv)
+        } else {
+            val scroll = ScrollView(this)
+            val listBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+
+            result.devices.forEachIndexed { idx, device ->
+                val header = TextView(this).apply {
+                    val v4Info = device.ipv4?.let { " · $it" }.orEmpty()
+                    text = "设备 ${idx + 1}  (${device.mac}$v4Info · ${device.iface})"
+                    textSize = 13f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(Color.parseColor("#0D47A1"))
+                    setPadding(0, if (idx == 0) 0 else dp(10), 0, dp(4))
+                }
+                listBox.addView(header)
+
+                for (entry in device.globalIpv6List) {
+                    val card = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(10), dp(8), dp(10), dp(8))
+                        background = GradientDrawable().apply {
+                            setColor(if (entry.portOpen) Color.parseColor("#E8F5E9") else Color.parseColor("#F5F7FA"))
+                            cornerRadius = dp(8).toFloat()
+                            setStroke(
+                                dp(1),
+                                if (entry.portOpen) Color.parseColor("#43A047") else Color.parseColor("#CFD8DC")
+                            )
+                        }
+                        val lp = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        )
+                        lp.bottomMargin = dp(6)
+                        layoutParams = lp
+                        isClickable = true
+                        isFocusable = true
+                    }
+
+                    val ipTv = TextView(this).apply {
+                        text = entry.ip
+                        textSize = 13f
+                        typeface = Typeface.MONOSPACE
+                        setTextColor(Color.parseColor("#111111"))
+                    }
+                    val metaTv = TextView(this).apply {
+                        text = if (entry.portOpen) {
+                            "✅ 端口 $targetPort 可达 (${entry.rttMs} ms)  ·  ${entry.source} (${entry.iface})  ·  点击选用并自动测连"
+                        } else {
+                            "⏳ 端口 $targetPort 未响应  ·  ${entry.source} (${entry.iface})  ·  仍可点击尝试"
+                        }
+                        textSize = 11f
+                        setTextColor(
+                            if (entry.portOpen) Color.parseColor("#2E7D32") else Color.parseColor("#607D8B")
+                        )
+                        setPadding(0, dp(2), 0, 0)
+                    }
+
+                    card.addView(ipTv)
+                    card.addView(metaTv)
+                    card.setOnClickListener {
+                        dialogRef?.dismiss()
+                        onDeviceIpv6Selected(entry.ip, entry.iface)
+                    }
+                    listBox.addView(card)
+                }
+            }
+
+            scroll.addView(listBox)
+            root.addView(scroll)
+        }
+
+        val title = if (result.devices.isEmpty()) {
+            "热点设备公网 IPv6"
+        } else {
+            "选择热点设备（共 ${result.devices.size} 台）"
+        }
+
+        dialogRef = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(root)
+            .setNeutralButton("本机调试授权") { _, _ ->
+                showLocalAdbSetupDialog()
+            }
+            .setPositiveButton("重新扫描") { _, _ ->
+                startScanHotspot()
+            }
+            .setNegativeButton("关闭", null)
+            .create()
+
+        activeDialog = dialogRef
+        dialogRef.show()
+    }
+
+    /**
+     * 弹窗点选目标 IPv6 后的联动动作：
+     * 1. 记录目标所属网口并填入车机 IP
+     * 2. 按所选网口与路由自动刷新手机本机 IPv6（尊重用户手动配置）
+     * 3. 立刻自动执行一次连接测试
+     */
+    private fun onDeviceIpv6Selected(ip: String, iface: String) {
+        viewModel.coordinator.updateSelectedTargetIface(ip, iface)
+        etCarIp.setText(ip)
+        savePrefs()
+        if (!phoneIpManuallyEdited) {
+            refreshLocalIp(silent = false, preferredIface = iface, forceAuto = true)
+        }
+        viewModel.coordinator.appendLog("[选择] 已填入目标 IPv6: $ip（网口: $iface），正在自动测试连接 ...")
+        startTestConnection()
+    }
+
+    private fun showLocalAdbSetupDialog() {
+        activeDialog?.dismiss()
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
+        val prefs = getSharedPreferences("flyme_installer_prefs", Context.MODE_PRIVATE)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(4))
+        }
+
+        val guide = TextView(this).apply {
+            text = "无需安装 Shizuku，使用手机自带「开发者选项 → 无线调试」即可读取热点全部设备的公网 IPv6：\n" +
+                "1) 首次使用：分屏打开「无线调试 → 使用配对码配对设备」，填入配对端口和 6 位配对码，点「配对」；\n" +
+                "2) 日常使用：保持无线调试开启即可（若自动发现端口失败，可填无线调试主界面的连接端口）。"
+            textSize = 12f
+            setPadding(0, 0, 0, dp(10))
+        }
+        root.addView(guide)
+
+        val etPairPort = EditText(this).apply {
+            hint = "配对端口（首次配对填，如 37123）"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            isSingleLine = true
+        }
+        val etPairCode = EditText(this).apply {
+            hint = "6 位配对码（首次配对填）"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            isSingleLine = true
+        }
+        val etConnPort = EditText(this).apply {
+            hint = "无线调试连接端口（可选，留空自动发现）"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            isSingleLine = true
+            val saved = prefs.getInt("local_adb_conn_port", -1)
+            if (saved in 1..65535) setText(saved.toString())
+        }
+
+        val btnOpenDev = Button(this).apply {
+            text = "打开系统「开发者选项」"
+            setOnClickListener {
+                try {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+                } catch (_: Exception) {
+                    startActivity(Intent(Settings.ACTION_SETTINGS))
+                }
+            }
+        }
+
+        root.addView(etPairPort)
+        root.addView(etPairCode)
+        root.addView(etConnPort)
+        root.addView(btnOpenDev)
+
+        activeDialog = AlertDialog.Builder(this)
+            .setTitle("内置本机无线调试（免装 Shizuku）")
+            .setView(root)
+            .setPositiveButton("配对并扫描") { _, _ ->
+                val pairPort = etPairPort.text.toString().trim().toIntOrNull()
+                val pairCode = etPairCode.text.toString().trim()
+                val connPort = etConnPort.text.toString().trim().toIntOrNull()
+
+                prefs.edit().apply {
+                    if (connPort != null && connPort in 1..65535) {
+                        putInt("local_adb_conn_port", connPort)
+                    } else {
+                        remove("local_adb_conn_port")
+                    }
+                    apply()
+                }
+
+                val targetPort = etCarPort.text.toString().trim().toIntOrNull()
+                    ?: if (rbTelnet.isChecked) 23 else 5555
+
+                if (pairPort != null && pairCode.isNotEmpty()) {
+                    viewModel.startPairLocalAdb(pairPort, pairCode, targetPort, connPort)
+                } else {
+                    startScanHotspot()
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+
+    private fun startAdbControlAction(action: String) {
+        if (viewModel.coordinator.isTaskRunning()) return
+        val carIp = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
+        if (carIp.isEmpty()) {
+            viewModel.coordinator.appendLog("[错误] 未指定目标车机地址，请先输入或点击「读取热点目标 IPv6」选择设备。")
+            return
+        }
+        savePrefs()
+        when (action) {
+            "query" -> viewModel.startQueryCarAdbStatus(carIp)
+            "enable" -> viewModel.startEnableCarAdb(carIp)
+            "disable" -> viewModel.startDisableCarAdb(carIp)
+        }
+    }
+
+    private fun startTestConnection() {
+        if (viewModel.coordinator.isTaskRunning()) return
+        val carIp = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
+        val carPort = etCarPort.text.toString().trim().toIntOrNull()
+        val mode = if (rbAdb.isChecked) ConnectionMode.ADB else ConnectionMode.TELNET_HTTP
+
+        if (carIp.isEmpty()) {
+            viewModel.coordinator.appendLog("[错误] 未指定目标车机地址，请先手动输入或点击「读取热点目标 IPv6」选择设备。")
+            return
+        }
+        if (carPort == null || carPort !in 1..65535) {
+            viewModel.coordinator.appendLog("[错误] 车机端口无效（ADB 默认 5555，Telnet 默认 23）。")
+            return
+        }
+
+        savePrefs()
+        viewModel.startTestConnection(mode, carIp, carPort)
+    }
+
+    private fun startInstall() {
+        if (viewModel.coordinator.isTaskRunning()) return
+
+        val carIp = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
+        val carPort = etCarPort.text.toString().trim().toIntOrNull()
+        val mode = if (rbAdb.isChecked) ConnectionMode.ADB else ConnectionMode.TELNET_HTTP
+        val phoneIp = LocalApkHttpServer.normalizeHost(etPhoneIp.text.toString())
+        val httpPort = etHttpPort.text.toString().trim().toIntOrNull() ?: 8088
+        val userId = etUserId.text.toString().trim()
+        val state = viewModel.uiState.value
+        val uri = state.selectedApkUri
+
+        if (carIp.isEmpty()) {
+            viewModel.coordinator.appendLog("[错误] 未指定目标车机地址，禁止发起连接。请先输入或点击「读取热点目标 IPv6」选择。")
+            return
+        }
+        if (carPort == null || carPort !in 1..65535) {
+            viewModel.coordinator.appendLog("[错误] 车机端口无效（ADB 默认 5555，Telnet 默认 23）。")
+            return
+        }
+        if (uri == null) {
+            viewModel.coordinator.appendLog("[错误] 请先点击「选择本地 APK」选中安装包。")
+            return
+        }
+        if (userId.isNotEmpty() && !userId.all { it.isDigit() }) {
+            viewModel.coordinator.appendLog("[错误] --user 参数必须为纯数字（如 0 或 10），或者留空。")
+            return
+        }
+        if (mode == ConnectionMode.TELNET_HTTP && (httpPort !in 1024..65535)) {
+            viewModel.coordinator.appendLog("[错误] 本地 HTTP 端口建议在 1024~65535 之间（默认 8088）。")
+            return
+        }
+
+        val finalPhoneIp = if (mode == ConnectionMode.TELNET_HTTP && !phoneIpManuallyEdited) {
+            val carIsV6 = LocalApkHttpServer.isIpv6(carIp)
+            if (phoneIp.isEmpty() || LocalApkHttpServer.isIpv6(phoneIp) != carIsV6) {
+                val (autoIp, reason) = LocalApkHttpServer.detectLocalIpForTarget(
+                    targetHost = carIp,
+                    preferredIface = state.selectedTargetIface,
+                    preferIpv6 = carIsV6
+                )
+                if (!autoIp.isNullOrBlank()) {
+                    setPhoneIpProgrammatically(autoIp)
+                    viewModel.coordinator.appendLog("[网络] 已自动选定手机 HTTP 回传地址: $autoIp（$reason）")
+                    autoIp
+                } else {
+                    phoneIp
+                }
+            } else {
+                phoneIp
+            }
+        } else {
+            phoneIp
+        }
+
+        savePrefs()
+        val config = InstallConfig(
+            mode = mode,
+            carIp = carIp,
+            carPort = carPort,
+            phoneIp = finalPhoneIp,
+            httpPort = httpPort,
+            apkUri = uri,
+            apkName = state.selectedApkName,
+            apkSize = state.selectedApkSize,
+            userId = userId,
+            cleanupAfterInstall = cbCleanup.isChecked,
+            preferredIface = state.selectedTargetIface,
+            phoneIpManuallyEdited = phoneIpManuallyEdited
+        )
+        viewModel.startInstall(config)
+    }
+
+    private fun refreshLocalIp(silent: Boolean, preferredIface: String?, forceAuto: Boolean) {
+        if (!forceAuto && phoneIpManuallyEdited) return
+        val carHost = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
+        val preferIpv6 = if (carHost.isNotEmpty()) LocalApkHttpServer.isIpv6(carHost) else true
+        val (detected, reason) = LocalApkHttpServer.detectLocalIpForTarget(
+            targetHost = carHost.takeIf { it.isNotEmpty() },
+            preferredIface = preferredIface,
+            preferIpv6 = preferIpv6
+        )
+        if (detected != null) {
+            setPhoneIpProgrammatically(detected)
+            if (!silent) {
+                viewModel.coordinator.appendLog("[网络] 已选定本机回传地址: $detected（来源: $reason）")
+            }
+        } else if (!silent) {
+            viewModel.coordinator.appendLog("[网络] 未检测到本机可用 IPv6/IPv4 地址，请检查热点或 Wi-Fi 状态。")
+        }
+
+        if (!silent) {
+            val v6List = LocalApkHttpServer.detectAllCandidateIps(ipv6Only = true)
+            val v4List = LocalApkHttpServer.detectAllCandidateIps(ipv6Only = false)
+            if (v6List.isNotEmpty()) {
+                viewModel.coordinator.appendLog("[网络] 本机所有候选 IPv6:")
+                v6List.forEach { (iface, ip) -> viewModel.coordinator.appendLog("  - $iface: $ip") }
+            }
+            if (v4List.isNotEmpty()) {
+                viewModel.coordinator.appendLog("[网络] 本机所有候选 IPv4:")
+                v4List.forEach { (iface, ip) -> viewModel.coordinator.appendLog("  - $iface: $ip") }
+            }
+        }
+    }
+
+    private fun setPhoneIpProgrammatically(ip: String) {
+        suppressPhoneIpWatcher = true
+        etPhoneIp.setText(ip)
+        suppressPhoneIpWatcher = false
+    }
+
+    private fun queryFileMeta(uri: Uri): Pair<String, Long> {
+        var name = "selected.apk"
+        var size = -1L
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                            name = cursor.getString(nameIdx)
+                        }
+                        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                            size = cursor.getLong(sizeIdx)
+                        }
+                    }
+                }
+        } catch (_: Exception) {
+        }
+        return name to size
+    }
+
+    private fun savePrefs() {
+        val prefs = getSharedPreferences("flyme_installer_prefs", Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+            .putString("car_ip", etCarIp.text.toString().trim())
+            .putString("car_port", etCarPort.text.toString().trim())
+            .putString("http_port", etHttpPort.text.toString().trim())
+            .putString("user_id", etUserId.text.toString().trim())
+            .putBoolean("is_telnet", rbTelnet.isChecked)
+            .putBoolean("cleanup", cbCleanup.isChecked)
+        if (phoneIpManuallyEdited) {
+            editor.putString("manual_phone_ip", etPhoneIp.text.toString().trim())
+        } else {
+            editor.remove("manual_phone_ip")
+        }
+        editor.apply()
+    }
+
+    private fun restorePrefs() {
+        val prefs = getSharedPreferences("flyme_installer_prefs", Context.MODE_PRIVATE)
+        // 首次启动不预填硬编码 IPv6，保留用户主动保存过的地址
+        val savedIp = prefs.getString("car_ip", "") ?: ""
+        etCarIp.setText(savedIp)
+
+        val savedManualPhoneIp = prefs.getString("manual_phone_ip", null)
+        if (!savedManualPhoneIp.isNullOrBlank()) {
+            setPhoneIpProgrammatically(savedManualPhoneIp)
+            phoneIpManuallyEdited = true
+        }
+
+        val isTelnet = prefs.getBoolean("is_telnet", true)
+        if (isTelnet) {
+            rbTelnet.isChecked = true
+            layoutTelnetHttp.visibility = View.VISIBLE
+            layoutAdbControl.visibility = View.GONE
+            etCarPort.setText(prefs.getString("car_port", "23"))
+        } else {
+            rbAdb.isChecked = true
+            layoutTelnetHttp.visibility = View.GONE
+            layoutAdbControl.visibility = View.VISIBLE
+            etCarPort.setText(prefs.getString("car_port", "5555"))
+        }
+        etHttpPort.setText(prefs.getString("http_port", "8088"))
+        etUserId.setText(prefs.getString("user_id", ""))
+        cbCleanup.isChecked = prefs.getBoolean("cleanup", true)
+    }
+
+    private fun formatSize(bytes: Long): String {
+        if (bytes <= 0) return "未知大小"
+        return when {
+            bytes >= 1024L * 1024L -> "${"%.2f".format(bytes / (1024.0 * 1024.0))} MB"
+            bytes >= 1024L -> "${"%.1f".format(bytes / 1024.0)} KB"
+            else -> "$bytes B"
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        activeDialog?.dismiss()
+        activeDialog = null
+        scrollLog.removeCallbacks(scrollDownRunnable)
+        // 仅取消页面 UI 观察协程，不销毁 ViewModel 中正在进行的任务
+        uiScope.cancel()
+    }
+}
