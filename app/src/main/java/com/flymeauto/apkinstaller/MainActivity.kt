@@ -1,7 +1,6 @@
 package com.flymeauto.apkinstaller
 
 import android.content.Context
-import androidx.core.widget.doAfterTextChanged
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -26,6 +25,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,28 +36,22 @@ import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var rootContainer: LinearLayout
+    private lateinit var mainHeader: View
+    private lateinit var detailHeader: View
+    private lateinit var detailHeaderDivider: View
+    private lateinit var detailTitle: TextView
     private lateinit var rgMode: RadioGroup
     private lateinit var rbCarHelper: RadioButton
     private lateinit var rbAdb: RadioButton
     private lateinit var rbTelnet: RadioButton
     private lateinit var layoutCarHelperHint: LinearLayout
+    private lateinit var layoutCarPortGroup: LinearLayout
     private lateinit var tvCarHelperHint: TextView
     private lateinit var btnOpenHelperFromOptions: Button
-    private lateinit var tvHelperQuickSummary: TextView
-    private lateinit var tvHelperMenuSummary: TextView
-    private lateinit var tvHelperPairState: TextView
-    private lateinit var etHelperPort: EditText
-    private lateinit var etHelperPairCode: EditText
-    private lateinit var btnHelperPair: Button
-    private lateinit var btnHelperUnpair: Button
-    private lateinit var btnUseCarHelperChannel: Button
-    private lateinit var tvHelperStatus: TextView
-    private lateinit var btnHelperRefreshStatus: Button
-    private lateinit var btnHelperEnsureAdb: Button
-    private lateinit var tvPluginApkInfo: TextView
-    private lateinit var btnPickPluginApk: Button
-    private lateinit var btnInstallPluginApk: Button
-    private lateinit var btnLaunchPluginOnCar: Button
+    private lateinit var tvMoreCarTargetSummary: TextView
+    private lateinit var tvToolTargetHost: TextView
+    private lateinit var btnSwitchOverlayToHelper: Button
     private lateinit var etCarIp: EditText
     private lateinit var etCarPort: EditText
     private lateinit var btnScanHotspot: Button
@@ -80,12 +74,19 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvLog: TextView
 
     private lateinit var viewModel: InstallerViewModel
+    private lateinit var carHelperController: CarHelperDetailController
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var suppressPhoneIpWatcher = false
     private var phoneIpManuallyEdited = false
     private var lastRenderedLog: String = ""
     private var activeDialog: AlertDialog? = null
+
+    private enum class Tool { MENU, CAR_HELPER, OVERLAY, ADB }
+    private var tool = Tool.MENU
+    private var editingAddress = false
+    private var showingHistory = false
+    private var navigateToTool: ((Tool) -> Unit)? = null
 
     private val pickApkLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -113,28 +114,22 @@ class MainActivity : AppCompatActivity() {
 
         viewModel = ViewModelProvider(this)[InstallerViewModel::class.java]
 
+        rootContainer = findViewById(R.id.rootContainer)
+        mainHeader = findViewById(R.id.mainHeader)
+        detailHeader = findViewById(R.id.detailHeader)
+        detailHeaderDivider = findViewById(R.id.detailHeaderDivider)
+        detailTitle = findViewById(R.id.detailTitle)
         rgMode = findViewById(R.id.rgMode)
         rbCarHelper = findViewById(R.id.rbCarHelper)
         rbAdb = findViewById(R.id.rbAdb)
         rbTelnet = findViewById(R.id.rbTelnet)
         layoutCarHelperHint = findViewById(R.id.layoutCarHelperHint)
+        layoutCarPortGroup = findViewById(R.id.layoutCarPortGroup)
         tvCarHelperHint = findViewById(R.id.tvCarHelperHint)
         btnOpenHelperFromOptions = findViewById(R.id.btnOpenHelperFromOptions)
-        tvHelperQuickSummary = findViewById(R.id.tvHelperQuickSummary)
-        tvHelperMenuSummary = findViewById(R.id.tvHelperMenuSummary)
-        tvHelperPairState = findViewById(R.id.tvHelperPairState)
-        etHelperPort = findViewById(R.id.etHelperPort)
-        etHelperPairCode = findViewById(R.id.etHelperPairCode)
-        btnHelperPair = findViewById(R.id.btnHelperPair)
-        btnHelperUnpair = findViewById(R.id.btnHelperUnpair)
-        btnUseCarHelperChannel = findViewById(R.id.btnUseCarHelperChannel)
-        tvHelperStatus = findViewById(R.id.tvHelperStatus)
-        btnHelperRefreshStatus = findViewById(R.id.btnHelperRefreshStatus)
-        btnHelperEnsureAdb = findViewById(R.id.btnHelperEnsureAdb)
-        tvPluginApkInfo = findViewById(R.id.tvPluginApkInfo)
-        btnPickPluginApk = findViewById(R.id.btnPickPluginApk)
-        btnInstallPluginApk = findViewById(R.id.btnInstallPluginApk)
-        btnLaunchPluginOnCar = findViewById(R.id.btnLaunchPluginOnCar)
+        tvMoreCarTargetSummary = findViewById(R.id.tvMoreCarTargetSummary)
+        tvToolTargetHost = findViewById(R.id.tvToolTargetHost)
+        btnSwitchOverlayToHelper = findViewById(R.id.btnSwitchOverlayToHelper)
         etCarIp = findViewById(R.id.etCarIp)
         etCarPort = findViewById(R.id.etCarPort)
         btnScanHotspot = findViewById(R.id.btnScanHotspot)
@@ -155,6 +150,60 @@ class MainActivity : AppCompatActivity() {
         btnClearLog = findViewById(R.id.btnClearLog)
         scrollLog = findViewById(R.id.scrollLog)
         tvLog = findViewById(R.id.tvLog)
+
+        carHelperController = CarHelperDetailController(
+            activity = this,
+            host = object : CarHelperDetailHost {
+                override fun currentCarHost(): String = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
+                override fun currentMode(): ConnectionMode = selectedMode()
+                override fun onEditCarAddressRequested() = openCarAddressEditorOnHome()
+                override fun onOneClickDeployRequested() = startOneClickDeployCarHelper(useExternal = false)
+                override fun onDeployExternalPluginRequested() = startOneClickDeployCarHelper(useExternal = true)
+                override fun onPickExternalPluginRequested() {
+                    pickPluginApkLauncher.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
+                }
+                override fun onLaunchCarHelperRequested() = startLaunchCarHelper()
+                override fun onPairCarHelperRequested(code: String) = startPairCarHelper(code)
+                override fun onUnpairCarHelperRequested() {
+                    viewModel.unpairCarHelper()
+                    if (rbCarHelper.isChecked) {
+                        rbTelnet.isChecked = true
+                    }
+                    savePrefs()
+                }
+                override fun onRefreshStatusRequested() = startQueryCarHelperStatus()
+                override fun onEnsureAdbRequested() = startEnsureCarHelperAdbShell()
+                override fun onDefaultChannelToggled(useCarHelper: Boolean) {
+                    if (useCarHelper) {
+                        val helperPort = currentHelperPort()
+                        rbCarHelper.isChecked = true
+                        etCarPort.setText(helperPort.toString())
+                    } else {
+                        rbTelnet.isChecked = true
+                        etCarPort.setText("23")
+                    }
+                    savePrefs()
+                    updateChannel()
+                }
+                override fun onOpenOverlayRequested() {
+                    if (viewModel.uiState.value.carHelperPairing != null && !rbCarHelper.isChecked) {
+                        rbCarHelper.isChecked = true
+                        etCarPort.setText(currentHelperPort().toString())
+                        savePrefs()
+                    }
+                    navigateToTool?.invoke(Tool.OVERLAY)
+                }
+                override fun onHelperPortChanged(portText: String) {
+                    if (rbCarHelper.isChecked) {
+                        val parsed = portText.toIntOrNull()?.takeIf { it in 1..65535 }
+                        if (parsed != null) {
+                            etCarPort.setText(parsed.toString())
+                        }
+                    }
+                }
+            }
+        )
+        carHelperController.bind(viewModel)
 
         restorePrefs()
         setupPages(savedInstanceState)
@@ -187,19 +236,21 @@ class MainActivity : AppCompatActivity() {
         rgMode.setOnCheckedChangeListener { _, checkedId ->
             updateChannel()
             val currentPort = etCarPort.text.toString().trim()
-            val isDefaultPort = currentPort.isEmpty() || currentPort == "23" || currentPort == "5555" || currentPort == CarHelperStore.DEFAULT_PORT.toString()
+            val isDefaultPort = currentPort.isEmpty() || currentPort == "23" || currentPort == "5555" ||
+                currentPort == CarHelperStore.DEFAULT_PORT.toString() ||
+                currentPort == currentHelperPort().toString()
             when (checkedId) {
                 R.id.rbCarHelper -> {
                     layoutTelnetHttp.visibility = View.GONE
+                    layoutCarPortGroup.visibility = View.GONE
                     layoutCarHelperHint.visibility = View.VISIBLE
                     if (isDefaultPort) {
-                        val helperPort = etHelperPort.text.toString().trim().toIntOrNull()
-                            ?.takeIf { it in 1..65535 } ?: CarHelperStore.DEFAULT_PORT
-                        etCarPort.setText(helperPort.toString())
+                        etCarPort.setText(currentHelperPort().toString())
                     }
                 }
                 R.id.rbAdb -> {
                     layoutTelnetHttp.visibility = View.GONE
+                    layoutCarPortGroup.visibility = View.VISIBLE
                     layoutCarHelperHint.visibility = View.GONE
                     if (isDefaultPort) {
                         etCarPort.setText("5555")
@@ -207,6 +258,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 else -> {
                     layoutTelnetHttp.visibility = View.VISIBLE
+                    layoutCarPortGroup.visibility = View.VISIBLE
                     layoutCarHelperHint.visibility = View.GONE
                     if (isDefaultPort) {
                         etCarPort.setText("23")
@@ -236,23 +288,11 @@ class MainActivity : AppCompatActivity() {
             pickApkLauncher.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
         }
 
-        btnPickPluginApk.setOnClickListener {
-            pickPluginApkLauncher.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
-        }
-
-        btnInstallPluginApk.setOnClickListener { startInstallPluginApk() }
-        btnLaunchPluginOnCar.setOnClickListener { startLaunchCarHelper() }
-        btnHelperPair.setOnClickListener { startPairCarHelper() }
-        btnHelperUnpair.setOnClickListener { viewModel.unpairCarHelper() }
-        btnHelperRefreshStatus.setOnClickListener { startQueryCarHelperStatus() }
-        btnHelperEnsureAdb.setOnClickListener { startEnsureCarHelperAdbShell() }
-        btnUseCarHelperChannel.setOnClickListener {
-            val helperPort = etHelperPort.text.toString().trim().toIntOrNull()
-                ?.takeIf { it in 1..65535 } ?: CarHelperStore.DEFAULT_PORT
+        btnSwitchOverlayToHelper.setOnClickListener {
             rbCarHelper.isChecked = true
-            etCarPort.setText(helperPort.toString())
+            etCarPort.setText(currentHelperPort().toString())
             savePrefs()
-            findViewById<RadioGroup>(R.id.pages).check(R.id.tabInstall)
+            updateChannel()
         }
 
         btnClearLog.setOnClickListener {
@@ -267,13 +307,7 @@ class MainActivity : AppCompatActivity() {
                 }
             } else {
                 when {
-                    etCarIp.text.isNullOrBlank() -> {
-                        if (findViewById<View>(R.id.connection).visibility != View.VISIBLE) {
-                            findViewById<View>(R.id.hero).performClick()
-                        }
-                        findViewById<androidx.core.widget.NestedScrollView>(R.id.mainScroll).scrollTo(0, 0)
-                        etCarIp.requestFocus()
-                    }
+                    etCarIp.text.isNullOrBlank() -> openCarAddressEditorOnHome()
                     state.selectedApkUri == null -> btnPickApk.performClick()
                     else -> startInstall()
                 }
@@ -284,10 +318,9 @@ class MainActivity : AppCompatActivity() {
         observeViewModelState()
     }
 
-
-    private enum class Tool { MENU, CAR_HELPER, OVERLAY, ADB }
-    private var tool = Tool.MENU
-    private var editingAddress = false
+    private fun currentHelperPort(): Int =
+        carHelperController.etHelperPort.text.toString().trim().toIntOrNull()
+            ?.takeIf { it in 1..65535 } ?: CarHelperStore.DEFAULT_PORT
 
     private fun selectedMode(): ConnectionMode = when {
         rbCarHelper.isChecked -> ConnectionMode.CAR_HELPER
@@ -296,10 +329,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun defaultPortFor(mode: ConnectionMode): Int = when (mode) {
-        ConnectionMode.CAR_HELPER -> etHelperPort.text.toString().trim().toIntOrNull()
-            ?.takeIf { it in 1..65535 } ?: CarHelperStore.DEFAULT_PORT
+        ConnectionMode.CAR_HELPER -> currentHelperPort()
         ConnectionMode.ADB -> 5555
         ConnectionMode.TELNET_HTTP -> 23
+    }
+
+    private fun openCarAddressEditorOnHome() {
+        editingAddress = true
+        showingHistory = false
+        findViewById<RadioGroup>(R.id.pages).check(R.id.tabInstall)
+        findViewById<View>(R.id.connection).visibility = View.VISIBLE
+        etCarIp.requestFocus()
+        val scroll = findViewById<androidx.core.widget.NestedScrollView>(R.id.mainScroll)
+        scroll.post { scroll.smoothScrollTo(0, 0) }
     }
 
     private fun setupPages(saved: Bundle?) {
@@ -311,24 +353,28 @@ class MainActivity : AppCompatActivity() {
         val history = findViewById<View>(R.id.historyPanel)
         val hero = findViewById<View>(R.id.hero)
         val toolsCancel = findViewById<Button>(R.id.cancelTask)
-        // Keep the bitmap's intrinsic pixels out of the layout measurement.
+
         hero.addOnLayoutChangeListener { v, left, _, right, _, _, _, _, _ ->
             val density = resources.displayMetrics.density
             val height = ((right - left) * 0.62f).coerceIn(202 * density, 238 * density)
             val required = maxOf(height, v.findViewById<View>(R.id.heroContent).measuredHeight.toFloat()).toInt()
             if (required != v.layoutParams.height) v.layoutParams = v.layoutParams.apply { this.height = required }
         }
+
         fun expanded(show: Boolean) {
             options.visibility = if (show) View.VISIBLE else View.GONE
             findViewById<View>(R.id.optionArrow).rotation = if (show) 90f else 0f
             if (show) scroll.post { scroll.smoothScrollTo(0, findViewById<View>(R.id.installPage).top + toggle.top) }
         }
         expanded(saved?.getBoolean("expanded") == true)
+        carHelperController.setAdvancedExpanded(saved?.getBoolean("helperAdvanced") == true)
         toggle.setOnClickListener { expanded(options.visibility != View.VISIBLE) }
+
         val back = findViewById<View>(R.id.toolBack)
-        val target = findViewById<TextView>(R.id.toolTarget)
+        val target = findViewById<View>(R.id.toolTarget)
         editingAddress = saved?.getBoolean("editing") == true
-        var showingHistory = saved?.getBoolean("history") == true
+        showingHistory = saved?.getBoolean("history") == true
+
         val backCallback = object : OnBackPressedCallback(false) {
             override fun handleOnBackPressed() { back.performClick() }
         }
@@ -338,91 +384,129 @@ class MainActivity : AppCompatActivity() {
             val more = pagesOnMore()
             val home = !more && !showingHistory
             val detail = more && tool != Tool.MENU && !showingHistory
+            val inSubScreen = detail || showingHistory
+
             fun View.show(visible: Boolean) {
                 visibility = if (visible) View.VISIBLE else View.GONE
             }
-            backCallback.isEnabled = detail || showingHistory
-            back.show(backCallback.isEnabled)
+
+            backCallback.isEnabled = inSubScreen
+            mainHeader.show(!inSubScreen)
+            detailHeader.show(inSubScreen)
+            detailHeaderDivider.show(inSubScreen)
+            btnClearLog.show(showingHistory)
+
+            val surfaceColor = if (detail || (more && tool == Tool.MENU && !showingHistory)) {
+                Color.parseColor("#F5F7FA")
+            } else {
+                Color.WHITE
+            }
+            rootContainer.setBackgroundColor(surfaceColor)
+
+            if (inSubScreen) {
+                detailTitle.text = when {
+                    showingHistory -> "操作记录"
+                    tool == Tool.CAR_HELPER -> "车机插件"
+                    tool == Tool.OVERLAY -> "悬浮窗权限"
+                    tool == Tool.ADB -> "车机 ADB"
+                    else -> ""
+                }
+            }
+
             history.show(showingHistory)
-            toolsCancel.show(more && viewModel.uiState.value.isRunning)
+            toolsCancel.show((detail || more) && !showingHistory && viewModel.uiState.value.isRunning)
             hero.show(home)
             findViewById<View>(R.id.installPage).show(home)
             findViewById<View>(R.id.installFooter).show(home)
             connection.show(home && editingAddress)
             findViewById<View>(R.id.morePage).show(more && !showingHistory)
             findViewById<View>(R.id.toolMenu).show(tool == Tool.MENU)
-            target.show(detail)
+            target.show(detail && tool != Tool.CAR_HELPER)
             findViewById<View>(R.id.carHelperPanel).show(tool == Tool.CAR_HELPER)
             findViewById<View>(R.id.overlayPanel).show(tool == Tool.OVERLAY)
             findViewById<View>(R.id.layoutAdbControl).show(tool == Tool.ADB)
-            findViewById<RadioButton>(R.id.tabInstall).textSize = if (more) 16f else 23f
-            findViewById<RadioButton>(R.id.tabMore).textSize = if (more) 23f else 16f
+
+            findViewById<RadioButton>(R.id.tabInstall).textSize = if (more) 16f else 22f
+            findViewById<RadioButton>(R.id.tabMore).textSize = if (more) 22f else 16f
+
+            carHelperController.render(
+                state = viewModel.uiState.value,
+                isCarHelperDetailVisible = detail && tool == Tool.CAR_HELPER
+            )
             scroll.scrollTo(0, 0)
             if (showingHistory) scrollLog.post(scrollDownRunnable)
         }
+
         fun navigate(destination: Tool) {
             tool = destination
             showingHistory = false
             display()
         }
-        back.setOnClickListener { navigate(if (showingHistory) tool else Tool.MENU) }
+        navigateToTool = ::navigate
+
+        back.setOnClickListener {
+            if (showingHistory) {
+                showingHistory = false
+                display()
+            } else {
+                navigate(Tool.MENU)
+            }
+        }
         findViewById<View>(R.id.history).setOnClickListener {
             showingHistory = !showingHistory
             display()
         }
-        findViewById<View>(R.id.openHistory).setOnClickListener { findViewById<View>(R.id.history).performClick() }
-        findViewById<View>(R.id.openCarHelper).setOnClickListener { navigate(Tool.CAR_HELPER) }
-        findViewById<View>(R.id.openHelperQuick).setOnClickListener {
-            pages.check(R.id.tabMore)
-            navigate(Tool.CAR_HELPER)
+        findViewById<View>(R.id.openHistory).setOnClickListener {
+            showingHistory = true
+            display()
         }
+        findViewById<View>(R.id.openCarHelper).setOnClickListener { navigate(Tool.CAR_HELPER) }
         btnOpenHelperFromOptions.setOnClickListener {
             pages.check(R.id.tabMore)
             navigate(Tool.CAR_HELPER)
         }
         findViewById<View>(R.id.openOverlay).setOnClickListener { navigate(Tool.OVERLAY) }
         findViewById<View>(R.id.openAdb).setOnClickListener { navigate(Tool.ADB) }
+        findViewById<View>(R.id.openTargetCar).setOnClickListener { openCarAddressEditorOnHome() }
         hero.setOnClickListener {
             editingAddress = !editingAddress
             connection.visibility = if (editingAddress) View.VISIBLE else View.GONE
             if (editingAddress) scroll.post { scroll.smoothScrollTo(0, connection.top / 2) }
         }
-        target.setOnClickListener {
-            editingAddress = true
-            pages.check(R.id.tabInstall)
-            etCarIp.requestFocus()
-            scroll.post { scroll.smoothScrollTo(0, connection.top) }
-        }
+        target.setOnClickListener { openCarAddressEditorOnHome() }
         findViewById<View>(R.id.fileRow).setOnClickListener { btnPickApk.performClick() }
+
         pages.check(if (saved?.getBoolean("more") == true) R.id.tabMore else R.id.tabInstall)
         tool = Tool.values().firstOrNull { it.name == saved?.getString("tool") } ?: Tool.MENU
         pages.setOnCheckedChangeListener { _, _ -> navigate(Tool.MENU) }
         findViewById<View>(R.id.tabMore).setOnClickListener { navigate(Tool.MENU) }
         findViewById<View>(R.id.tabInstall).setOnClickListener { navigate(Tool.MENU) }
         display()
+
         etCarPort.doAfterTextChanged { updateChannel() }
         etCarIp.doAfterTextChanged { updateChannel() }
         etPhoneIp.doAfterTextChanged { updateOptions() }
         cbCleanup.setOnCheckedChangeListener { _, _ -> updateOptions() }
         updateOptions()
         updateChannel()
+
         findViewById<View>(R.id.btnLocal).setOnClickListener { showLocalAdbSetupDialog() }
         findViewById<Button>(R.id.cancelTask).setOnClickListener { viewModel.cancelActiveTask() }
         findViewById<Button>(R.id.btnOverlay).setOnClickListener {
             val host = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
             val mode = selectedMode()
             val portText = etCarPort.text.toString().trim()
-            val port = if (portText.isEmpty()) {
+            val port = if (portText.isEmpty() || mode == ConnectionMode.CAR_HELPER) {
                 defaultPortFor(mode)
             } else {
                 portText.toIntOrNull()
             }
             when {
                 host.isBlank() -> {
-                    findViewById<TextView>(R.id.overlayResult).text = "请先前往首页填写车机地址"
+                    findViewById<TextView>(R.id.overlayResult).text = "请先前往首页选择车机地址"
                 }
                 port == null || port !in 1..65535 -> {
-                    findViewById<TextView>(R.id.overlayResult).text = "首页车机端口无效，请检查安装选项中的端口设置"
+                    findViewById<TextView>(R.id.overlayResult).text = "车机端口无效，请检查安装选项中的端口设置"
                 }
                 else -> {
                     savePrefs()
@@ -430,6 +514,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+
         uiScope.launch {
             viewModel.overlay.screen.collectLatest { screen ->
                 val result = findViewById<TextView>(R.id.overlayResult)
@@ -437,15 +522,15 @@ class MainActivity : AppCompatActivity() {
                     OverlayScreen.Idle -> result.text = "仅处理用户 0，不会重启应用。"
                     is OverlayScreen.Message -> result.text = screen.text
                     is OverlayScreen.Apps -> {
-                        result.text = "已读取 " + screen.items.size + " 个应用"
+                        result.text = "已读取 ${screen.items.size} 个应用"
                         showAppPicker(screen)
                     }
                     is OverlayScreen.CarHelperApps -> {
-                        result.text = "已通过车机插件读取 " + screen.items.size + " 个第三方应用"
+                        result.text = "已读取 ${screen.items.size} 个第三方应用"
                         showCarHelperAppPicker(screen)
                     }
                     is OverlayScreen.Confirm -> {
-                        result.text = screen.snapshot.app.name + " · 当前 " + screen.snapshot.mode
+                        result.text = "${screen.snapshot.app.name} · 当前 ${screen.snapshot.mode}"
                         showGrantDialog(screen)
                     }
                 }
@@ -455,12 +540,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun pagesOnMore() = findViewById<RadioButton>(R.id.tabMore).isChecked
 
+    private fun isCarHelperDetailVisible(): Boolean =
+        pagesOnMore() && !showingHistory && tool == Tool.CAR_HELPER
+
     private fun updateOptions() {
         val address = if (phoneIpManuallyEdited) "手动地址" else "自动匹配地址"
         val transport = when (selectedMode()) {
-            ConnectionMode.CAR_HELPER -> "车机插件（免远程 ADB）"
-            ConnectionMode.ADB -> "ADB"
-            ConnectionMode.TELNET_HTTP -> address
+            ConnectionMode.CAR_HELPER -> "车机插件"
+            ConnectionMode.ADB -> "无线 ADB"
+            ConnectionMode.TELNET_HTTP -> "Telnet · $address"
         }
         val cleanup = if (cbCleanup.isChecked) "安装后清理" else "保留临时文件"
         findViewById<TextView>(R.id.optionSummary).text = "$transport · $cleanup"
@@ -469,66 +557,80 @@ class MainActivity : AppCompatActivity() {
     private fun updateChannel() {
         val state = viewModel.uiState.value
         val host = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
-        findViewById<TextView>(R.id.toolTarget).text =
-            if (host.isBlank()) "前往首页选择车机" else "当前车机\n$host"
+        tvToolTargetHost.text = if (host.isBlank()) "前往首页选择车机" else host
+        tvMoreCarTargetSummary.text = if (host.isBlank()) "尚未设置车机地址" else host
+
         val ready = host.isNotBlank() && !state.isRunning
         findViewById<Button>(R.id.btnOverlay).isEnabled = ready
         btnQueryAdb.isEnabled = ready
         btnEnableAdb.isEnabled = ready
         btnDisableAdb.isEnabled = ready
-        btnHelperPair.isEnabled = ready
-        btnHelperRefreshStatus.isEnabled = ready && state.carHelperPairing != null
-        btnHelperEnsureAdb.isEnabled = ready && state.carHelperPairing != null
-        btnHelperUnpair.isEnabled = !state.isRunning && state.carHelperPairing != null
-        btnPickPluginApk.isEnabled = !state.isRunning
-        btnInstallPluginApk.isEnabled = ready && state.selectedPluginApkUri != null && state.selectedPluginApkMeta != null
-        btnLaunchPluginOnCar.isEnabled = ready
 
         val port = etCarPort.text.toString().trim().toIntOrNull()
         val mode = selectedMode()
         val channel = when (mode) {
             ConnectionMode.CAR_HELPER -> "车机插件"
-            ConnectionMode.ADB -> "ADB"
+            ConnectionMode.ADB -> "无线 ADB"
             ConnectionMode.TELNET_HTTP -> "Telnet"
         }
         val effectivePort = port ?: defaultPortFor(mode)
+
         findViewById<TextView>(R.id.overlayChannel).text = when (mode) {
             ConnectionMode.CAR_HELPER ->
-                "从车机实时拉取第三方应用与悬浮窗状态，一键开关并回读校验。当前复用车机插件通道（推荐，免远程 ADB，端口 $effectivePort）。"
+                "通过车机插件实时读取第三方应用与悬浮窗状态，一键开关并校验结果。"
             ConnectionMode.ADB ->
-                "从车机已安装的应用中选择一个，确认后授权。当前复用首页 ADB 通道（端口 $effectivePort），也可在首页切回「车机插件」或 Telnet。"
+                "通过车机无线 ADB（端口 $effectivePort）读取应用列表并授权悬浮窗。"
             ConnectionMode.TELNET_HTTP ->
-                "从车机已安装的应用中选择一个，确认后授权。当前复用首页 Telnet 通道（端口 $effectivePort），推荐配对后切换至「车机插件」通道。"
+                "通过车机 Telnet（端口 $effectivePort）读取应用列表并授权悬浮窗。"
         }
-        val check = state.lastCheck?.takeIf { it.mode == mode && it.host == host && it.port == port }
+        btnSwitchOverlayToHelper.visibility =
+            if (state.carHelperPairing != null && mode != ConnectionMode.CAR_HELPER) View.VISIBLE else View.GONE
+
+        tvCarHelperHint.text = CarHelperUiFormatter.formatHomeChannelHint(
+            pairing = state.carHelperPairing,
+            status = state.carHelperStatus
+        )
+
+        val check = state.lastCheck?.takeIf { it.mode == mode && it.host == host && it.port == effectivePort }
         val status = when {
             host.isBlank() -> "未选择车机"
+            mode == ConnectionMode.CAR_HELPER && state.carHelperStatus != null -> "已连接"
+            mode == ConnectionMode.CAR_HELPER && state.carHelperPairing != null -> "已配对"
             check == null -> "未测试"
-            check.passed -> "测试通过"
+            check.passed -> "已连接"
             else -> "连接失败"
         }
         val label = findViewById<TextView>(R.id.channelLabel)
         label.text = "●  $status   ·   $channel"
         findViewById<View>(R.id.hero).contentDescription = "吉利银河，$status，$channel，切换车机"
-        label.setTextColor(Color.parseColor(when (check?.passed) {
-            true -> "#8CF6D5"
-            false -> "#FFBBB7"
-            null -> "#DFECFF"
-        }))
+        val isPositive = (mode == ConnectionMode.CAR_HELPER && state.carHelperPairing != null) || check?.passed == true
+        label.setTextColor(
+            Color.parseColor(
+                when {
+                    check?.passed == false -> "#FFBBB7"
+                    isPositive -> "#8CF6D5"
+                    else -> "#DFECFF"
+                }
+            )
+        )
         findViewById<TextView>(R.id.switchLabel).text = if (host.isBlank()) "选择" else "切换"
-        if (!state.isRunning) btnInstall.text = when {
-            host.isBlank() -> "选择车机"
-            state.selectedApkUri == null -> "选择安装包"
-            else -> "推送并安装"
+        if (!state.isRunning) {
+            btnInstall.text = when {
+                host.isBlank() -> "选择车机"
+                state.selectedApkUri == null -> "选择安装包"
+                else -> "推送并安装"
+            }
         }
+        carHelperController.render(state, isCarHelperDetailVisible())
         updateOptions()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("editing", editingAddress)
         outState.putString("tool", tool.name)
-        outState.putBoolean("history", findViewById<View>(R.id.historyPanel).visibility == View.VISIBLE)
+        outState.putBoolean("history", showingHistory)
         outState.putBoolean("expanded", findViewById<View>(R.id.options).visibility == View.VISIBLE)
+        outState.putBoolean("helperAdvanced", carHelperController.isAdvancedExpanded())
         outState.putBoolean("more", findViewById<RadioButton>(R.id.tabMore).isChecked)
         super.onSaveInstanceState(outState)
     }
@@ -557,8 +659,11 @@ class MainActivity : AppCompatActivity() {
             .create()
         fun filter(term: String) {
             val matches = screen.items.filter { it.name.contains(term.trim(), ignoreCase = true) }
-            list.adapter = android.widget.ArrayAdapter(this, android.R.layout.simple_list_item_1,
-                matches.map { it.name + "\nUID " + it.uid })
+            list.adapter = android.widget.ArrayAdapter(
+                this,
+                android.R.layout.simple_list_item_1,
+                matches.map { "${it.name}\nUID ${it.uid}" }
+            )
             list.setOnItemClickListener { _, _, position, _ ->
                 val app = matches.getOrNull(position) ?: return@setOnItemClickListener
                 dialog.dismiss()
@@ -590,7 +695,7 @@ class MainActivity : AppCompatActivity() {
         list.emptyView = empty
         container.addView(list, LinearLayout.LayoutParams(-1, (resources.displayMetrics.heightPixels * 0.48f).toInt()))
         val dialog = AlertDialog.Builder(this)
-            .setTitle("车机第三方应用（插件通道）")
+            .setTitle("车机第三方应用")
             .setView(container)
             .setNegativeButton("取消", null)
             .create()
@@ -603,9 +708,8 @@ class MainActivity : AppCompatActivity() {
                 this,
                 android.R.layout.simple_list_item_1,
                 matches.map { app ->
-                    val statusTag = if (app.overlayMode == "allow") "✅ 已允许" else "○ ${app.overlayMode}"
-                    val declTag = if (app.declaresOverlay) "已声明" else "未声明"
-                    "${app.label} (v${app.versionName})\n${app.packageName} · $declTag · $statusTag"
+                    val statusTag = if (app.overlayMode == "allow") "已允许" else "未允许"
+                    "${app.label}  v${app.versionName}\n${app.packageName} · $statusTag"
                 }
             )
             list.setOnItemClickListener { _, _, position, _ ->
@@ -625,15 +729,14 @@ class MainActivity : AppCompatActivity() {
         activeDialog?.dismiss()
         val currentlyAllowed = app.overlayMode == "allow"
         val nextAllow = !currentlyAllowed
-        val actionTitle = if (nextAllow) "允许悬浮窗" else "恢复默认 (default)"
+        val actionTitle = if (nextAllow) "允许悬浮窗" else "恢复默认"
         val dialog = AlertDialog.Builder(this)
             .setTitle(if (currentlyAllowed) "悬浮窗已允许" else "允许显示悬浮窗？")
             .setMessage(
                 "${app.label}\n${app.packageName}\n" +
-                    "版本 ${app.versionName} · UID ${app.uid} · 用户 0\n" +
-                    "声明悬浮窗：${if (app.declaresOverlay) "是" else "否"} · 当前状态：${app.overlayMode}\n" +
-                    "通道：车机插件 (${LocalApkHttpServer.formatHostForUrl(target.host)}:${target.port})\n\n" +
-                    "车机插件仅针对此单包执行 appops set 并独立回读校验，不动其他应用。"
+                    "版本 ${app.versionName} · 用户 0\n" +
+                    "当前状态：${if (currentlyAllowed) "已允许" else "默认"}\n\n" +
+                    "仅针对此应用写入并自动校验结果，不影响其他应用。"
             )
             .setNegativeButton("关闭", null)
             .setPositiveButton(actionTitle) { _, _ ->
@@ -651,12 +754,10 @@ class MainActivity : AppCompatActivity() {
         val builder = AlertDialog.Builder(this)
             .setTitle(if (info.mode == "allow") "悬浮窗已允许" else "允许显示悬浮窗？")
             .setMessage(
-                info.app.name + "\n版本 " + info.version + "  ·  UID " + info.app.uid +
-                "\ntargetSdk " + info.targetSdk + "  ·  用户 0" +
-                "\n车机 " + LocalApkHttpServer.formatHostForUrl(t.host) + ":" + t.port +
-                "\n连接通道 " + t.channelName + "  ·  Shell UID " + info.shellUid +
-                "\n当前状态 " + info.mode +
-                "\n\n允许后，该应用可以覆盖其他应用的画面。请确认包名和来源可信，仅在驻车时操作。"
+                "${info.app.name}\n版本 ${info.version} · UID ${info.app.uid}\n" +
+                    "targetSdk ${info.targetSdk} · 用户 0\n" +
+                    "连接通道 ${t.channelName} · 当前状态 ${info.mode}\n\n" +
+                    "允许后，该应用可以覆盖其他应用的画面。请确认来源可信，仅在驻车时操作。"
             )
             .setNegativeButton("关闭", null)
         if (info.mode != "allow") {
@@ -681,7 +782,7 @@ class MainActivity : AppCompatActivity() {
                 findViewById<View>(R.id.btnLocal).isEnabled = !running
                 etCarIp.isEnabled = !running
                 findViewById<Button>(R.id.cancelTask).apply {
-                    visibility = if (running && pagesOnMore()) View.VISIBLE else View.GONE
+                    visibility = if (running && pagesOnMore() && !showingHistory) View.VISIBLE else View.GONE
                     isEnabled = state.canCancel
                     text = if (state.canCancel) "取消当前任务" else state.statusText
                 }
@@ -699,43 +800,28 @@ class MainActivity : AppCompatActivity() {
                 rbTelnet.isEnabled = !running
                 tvAdbStatus.text = state.adbStatusText
 
-                val pairing = state.carHelperPairing
-                if (pairing != null) {
-                    val pSummary = "已配对 · 端口 ${pairing.port} · ID ${pairing.deviceId}"
-                    tvHelperQuickSummary.text = "✅ $pSummary"
-                    tvHelperMenuSummary.text = "✅ $pSummary"
-                    tvHelperPairState.text = "✅ 已绑定车机插件（${pairing.host.ifBlank { "当前车机" }}:${pairing.port} · deviceId=${pairing.deviceId}），Bearer Token 存放在不备份目录。"
-                    tvCarHelperHint.text = "✅ 已配对车机插件（端口 ${pairing.port}），支持流式 SHA-256 校验安装与实时悬浮窗管理。"
-                } else {
-                    tvHelperQuickSummary.text = "尚未配对 · 点击部署 L6Helper 插件并输入 6 位配对码"
-                    tvHelperMenuSummary.text = "安装与拉起车机端插件、配对及本机无线 ADB Shell"
-                    tvHelperPairState.text = "当前未配对。首次使用请先通过下方 Telnet 安装并拉起车机插件，再输入车机屏幕 6 位配对码。"
-                    tvCarHelperHint.text = "推荐通道（免远程 ADB）：尚未配对，请先点击下方按钮完成 6 位配对码绑定。"
-                }
-                tvHelperStatus.text = state.carHelperStatusText
-                tvPluginApkInfo.text = state.pluginApkValidationText
-                etHelperPort.isEnabled = !running
-                etHelperPairCode.isEnabled = !running
-                btnUseCarHelperChannel.isEnabled = !running
-
                 updateChannel()
+
                 val selected = state.selectedApkUri != null
                 btnPickApk.text = if (selected) "更换" else "选择"
                 findViewById<View>(R.id.fileRow).isEnabled = !running
-                findViewById<TextView>(R.id.fileInfo).text = if (selected)
-                    formatSize(state.selectedApkSize) + " · 手机存储" else "从手机存储选择"
-                if (selected) {
-                    tvSelectedFile.text = state.selectedApkName
+                findViewById<TextView>(R.id.fileInfo).text = if (selected) {
+                    "${formatSize(state.selectedApkSize)} · 手机存储"
                 } else {
-                    tvSelectedFile.text = "选择本地 APK"
+                    "从手机存储选择"
                 }
+                tvSelectedFile.text = if (selected) state.selectedApkName else "选择本地 APK"
 
                 if (state.logText != lastRenderedLog) {
                     lastRenderedLog = state.logText
                     tvLog.text = state.logText
                     val last = state.logText.trim().substringAfterLast('\n').substringAfter("] ")
                     findViewById<TextView>(R.id.feedback).text =
-                        if (last.isBlank() || last.contains("输入车机地址或查找热点设备")) "请在驻车状态下操作" else last
+                        if (last.isBlank() || last.contains("L6Download 1.6.0") || last.contains("已内置车机插件")) {
+                            "请在驻车状态下操作"
+                        } else {
+                            last
+                        }
                     scrollLog.removeCallbacks(scrollDownRunnable)
                     scrollLog.post(scrollDownRunnable)
                 }
@@ -763,10 +849,6 @@ class MainActivity : AppCompatActivity() {
         viewModel.startScanHotspot(port, savedLocalAdbPort)
     }
 
-    /**
-     * 按设备分组展示热点下的所有公网 IPv6（已过滤 fe80::），标出端口可达状态；
-     * 点选任意 IPv6 后保留其所属网口并自动填入车机 IP + 按网口/路由刷新本机地址 + 自动执行连接测试。
-     */
     private fun showGroupedHotspotDialog(result: HotspotScanResult, targetPort: Int) {
         activeDialog?.dismiss()
         val density = resources.displayMetrics.density
@@ -781,11 +863,11 @@ class MainActivity : AppCompatActivity() {
             textSize = 12f
             setPadding(0, 0, 0, dp(8))
             text = if (result.usedLocalAdb) {
-                "🟢 已通过内置本机无线调试读取（免装 Shizuku），已过滤 fe80:: 链路地址。"
+                "已通过本机无线调试读取热点设备，已过滤链路本地地址。"
             } else {
-                "🟠 当前未连接本机无线调试（仅免权限探测）。若扫不到设备，请点下方「本机调试授权」完成一次性配对。"
+                "当前未开启本机无线调试授权。若未找到车机，请点下方「本机调试授权」完成一次配对。"
             }
-            setTextColor(if (result.usedLocalAdb) Color.parseColor("#1B5E20") else Color.parseColor("#E65100"))
+            setTextColor(if (result.usedLocalAdb) Color.parseColor("#0D8A5A") else Color.parseColor("#C26B00"))
         }
         root.addView(statusBanner)
 
@@ -793,9 +875,8 @@ class MainActivity : AppCompatActivity() {
 
         if (result.devices.isEmpty()) {
             val emptyTv = TextView(this).apply {
-                text = "未扫描到热点内设备的公网 IPv6 地址。\n\n" +
-                    "原因：Android 11+ 会拦截未授权 App 读取热点邻居表。\n" +
-                    "解决方法：点下方「本机调试授权」，在手机「开发者选项 → 无线调试」用 6 位配对码完成一次配对（无需安装 Shizuku、无需 Root），之后即可列出全部热点设备和它们的多个公网 IPv6。"
+                text = "未扫描到热点内设备的 IPv6 地址。\n\n" +
+                    "请点下方「本机调试授权」，在手机「开发者选项 → 无线调试」用 6 位配对码完成一次配对即可列出热点设备。"
                 textSize = 13f
                 setPadding(0, dp(4), 0, dp(8))
             }
@@ -809,10 +890,10 @@ class MainActivity : AppCompatActivity() {
             result.devices.forEachIndexed { idx, device ->
                 val header = TextView(this).apply {
                     val v4Info = device.ipv4?.let { " · $it" }.orEmpty()
-                    text = "设备 ${idx + 1}  (${device.mac}$v4Info · ${device.iface})"
+                    text = "设备 ${idx + 1} (${device.mac}$v4Info)"
                     textSize = 13f
                     setTypeface(null, Typeface.BOLD)
-                    setTextColor(Color.parseColor("#0D47A1"))
+                    setTextColor(Color.parseColor("#131E32"))
                     setPadding(0, if (idx == 0) 0 else dp(10), 0, dp(4))
                 }
                 listBox.addView(header)
@@ -820,13 +901,13 @@ class MainActivity : AppCompatActivity() {
                 for (entry in device.globalIpv6List) {
                     val card = LinearLayout(this).apply {
                         orientation = LinearLayout.VERTICAL
-                        setPadding(dp(10), dp(8), dp(10), dp(8))
+                        setPadding(dp(12), dp(10), dp(12), dp(10))
                         background = GradientDrawable().apply {
-                            setColor(if (entry.portOpen) Color.parseColor("#E8F5E9") else Color.parseColor("#F5F7FA"))
-                            cornerRadius = dp(8).toFloat()
+                            setColor(if (entry.portOpen) Color.parseColor("#E6F7F0") else Color.parseColor("#F5F7FA"))
+                            cornerRadius = dp(10).toFloat()
                             setStroke(
                                 dp(1),
-                                if (entry.portOpen) Color.parseColor("#43A047") else Color.parseColor("#CFD8DC")
+                                if (entry.portOpen) Color.parseColor("#5CC49A") else Color.parseColor("#DCE4EE")
                             )
                         }
                         val lp = LinearLayout.LayoutParams(
@@ -843,17 +924,17 @@ class MainActivity : AppCompatActivity() {
                         text = entry.ip
                         textSize = 13f
                         typeface = Typeface.MONOSPACE
-                        setTextColor(Color.parseColor("#111111"))
+                        setTextColor(Color.parseColor("#131E32"))
                     }
                     val metaTv = TextView(this).apply {
                         text = if (entry.portOpen) {
-                            "✅ 端口 $targetPort 可达 (${entry.rttMs} ms)  ·  ${entry.source} (${entry.iface})  ·  点击选用并自动测连"
+                            "端口 $targetPort 可达 (${entry.rttMs} ms) · 点击选用"
                         } else {
-                            "⏳ 端口 $targetPort 未响应  ·  ${entry.source} (${entry.iface})  ·  仍可点击尝试"
+                            "端口 $targetPort 暂未响应 · 仍可点击尝试"
                         }
                         textSize = 11f
                         setTextColor(
-                            if (entry.portOpen) Color.parseColor("#2E7D32") else Color.parseColor("#607D8B")
+                            if (entry.portOpen) Color.parseColor("#0D8A5A") else Color.parseColor("#60718B")
                         )
                         setPadding(0, dp(2), 0, 0)
                     }
@@ -873,7 +954,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = if (result.devices.isEmpty()) {
-            "热点设备公网 IPv6"
+            "热点设备列表"
         } else {
             "选择热点设备（共 ${result.devices.size} 台）"
         }
@@ -894,12 +975,6 @@ class MainActivity : AppCompatActivity() {
         dialogRef.show()
     }
 
-    /**
-     * 弹窗点选目标 IPv6 后的联动动作：
-     * 1. 记录目标所属网口并填入车机 IP
-     * 2. 按所选网口与路由自动刷新手机本机 IPv6（尊重用户手动配置）
-     * 3. 立刻自动执行一次连接测试
-     */
     private fun onDeviceIpv6Selected(ip: String, iface: String) {
         viewModel.coordinator.updateSelectedTargetIface(ip, iface)
         etCarIp.setText(ip)
@@ -907,7 +982,7 @@ class MainActivity : AppCompatActivity() {
         if (!phoneIpManuallyEdited) {
             refreshLocalIp(silent = false, preferredIface = iface, forceAuto = true)
         }
-        viewModel.coordinator.appendLog("[选择] 已填入目标 IPv6: $ip（网口: $iface），正在自动测试连接 ...")
+        viewModel.coordinator.appendLog("[选择] 已填入车机地址: $ip，正在自动测试连接 ...")
         startTestConnection()
     }
 
@@ -923,16 +998,16 @@ class MainActivity : AppCompatActivity() {
         }
 
         val guide = TextView(this).apply {
-            text = "无需安装 Shizuku，使用手机自带「开发者选项 → 无线调试」即可读取热点全部设备的公网 IPv6：\n" +
-                "1) 首次使用：分屏打开「无线调试 → 使用配对码配对设备」，填入配对端口和 6 位配对码，点「配对」；\n" +
-                "2) 日常使用：保持无线调试开启即可（若自动发现端口失败，可填无线调试主界面的连接端口）。"
+            text = "使用手机自带「开发者选项 → 无线调试」即可读取热点内的车机地址：\n" +
+                "1) 首次使用：分屏打开「无线调试 → 使用配对码配对设备」，填入配对端口和 6 位配对码；\n" +
+                "2) 日常使用：保持无线调试开启即可。"
             textSize = 12f
             setPadding(0, 0, 0, dp(10))
         }
         root.addView(guide)
 
         val etPairPort = EditText(this).apply {
-            hint = "配对端口（首次配对填，如 37123）"
+            hint = "配对端口（首次配对填）"
             inputType = InputType.TYPE_CLASS_NUMBER
             isSingleLine = true
         }
@@ -966,7 +1041,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(btnOpenDev)
 
         activeDialog = AlertDialog.Builder(this)
-            .setTitle("内置本机无线调试（免装 Shizuku）")
+            .setTitle("手机无线调试授权")
             .setView(root)
             .setPositiveButton("配对并扫描") { _, _ ->
                 val pairPort = etPairPort.text.toString().trim().toIntOrNull()
@@ -995,7 +1070,6 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-
     private fun confirmAdbControl(enable: Boolean) {
         val host = etCarIp.text.toString().trim()
         if (host.isEmpty()) {
@@ -1005,7 +1079,7 @@ class MainActivity : AppCompatActivity() {
         val action = if (enable) "开启" else "关闭"
         activeDialog = AlertDialog.Builder(this)
             .setTitle("$action 车机 ADB？")
-            .setMessage(host + "\n\n此操作会更改调试设置，可能中断现有连接。仅在可信网络和驻车状态下操作。")
+            .setMessage("$host\n\n此操作会更改调试设置，可能中断现有连接。仅在可信网络和驻车状态下操作。")
             .setNegativeButton("取消", null)
             .setPositiveButton(action) { _, _ -> startAdbControlAction(if (enable) "enable" else "disable") }
             .show()
@@ -1015,13 +1089,13 @@ class MainActivity : AppCompatActivity() {
         if (viewModel.coordinator.isTaskRunning()) return
         val carIp = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
         if (carIp.isEmpty()) {
-            viewModel.coordinator.appendLog("[错误] 未指定目标车机地址，请先输入或点击「查找热点设备」选择设备。")
+            viewModel.coordinator.appendLog("[错误] 未指定目标车机地址，请先输入或查找热点设备。")
             return
         }
         val portText = if (rbTelnet.isChecked) etCarPort.text.toString().trim() else ""
         val telnetPort = portText.ifEmpty { CarAdbControlManager.DEFAULT_TELNET_PORT.toString() }.toIntOrNull()
         if (telnetPort == null || telnetPort !in 1..65535) {
-            viewModel.coordinator.appendLog("[错误] 请在首页填写有效的 Telnet 端口（1–65535）。")
+            viewModel.coordinator.appendLog("[错误] 请填写有效的 Telnet 端口（1–65535）。")
             return
         }
         savePrefs()
@@ -1036,14 +1110,18 @@ class MainActivity : AppCompatActivity() {
         if (viewModel.coordinator.isTaskRunning()) return
         val carIp = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
         val mode = selectedMode()
-        val carPort = etCarPort.text.toString().trim().toIntOrNull() ?: defaultPortFor(mode)
+        val carPort = if (mode == ConnectionMode.CAR_HELPER) {
+            currentHelperPort()
+        } else {
+            etCarPort.text.toString().trim().toIntOrNull() ?: defaultPortFor(mode)
+        }
 
         if (carIp.isEmpty()) {
-            viewModel.coordinator.appendLog("[错误] 未指定目标车机地址，请先手动输入或点击「查找热点设备」选择设备。")
+            viewModel.coordinator.appendLog("[错误] 未指定目标车机地址，请先手动输入或查找热点设备。")
             return
         }
         if (carPort !in 1..65535) {
-            viewModel.coordinator.appendLog("[错误] 车机端口无效（车机插件默认 18623，Telnet 默认 23，ADB 默认 5555）。")
+            viewModel.coordinator.appendLog("[错误] 车机端口无效。")
             return
         }
 
@@ -1051,20 +1129,14 @@ class MainActivity : AppCompatActivity() {
         viewModel.startTestConnection(mode, carIp, carPort)
     }
 
-    private fun startInstallPluginApk() {
+    private fun startOneClickDeployCarHelper(useExternal: Boolean) {
         if (viewModel.coordinator.isTaskRunning()) return
         val carIp = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
-        val state = viewModel.uiState.value
-        val uri = state.selectedPluginApkUri
-        val meta = state.selectedPluginApkMeta
         if (carIp.isEmpty()) {
-            viewModel.coordinator.appendLog("[插件部署] ❌ 请先在首页填写或扫描选择车机地址。")
+            openCarAddressEditorOnHome()
             return
         }
-        if (uri == null || meta == null) {
-            viewModel.coordinator.appendLog("[插件部署] ❌ 请先点击「选择插件 APK」并通过 com.flymeauto.carhelper 包名校验。")
-            return
-        }
+        val state = viewModel.uiState.value
         val telnetPort = if (rbTelnet.isChecked) {
             etCarPort.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 } ?: 23
         } else {
@@ -1073,20 +1145,17 @@ class MainActivity : AppCompatActivity() {
         val httpPort = etHttpPort.text.toString().trim().toIntOrNull()?.takeIf { it in 1024..65535 } ?: 8088
         val phoneIp = resolvePhoneIpForTelnet(carIp)
         savePrefs()
-        viewModel.startInstallCarHelperPlugin(
-            InstallConfig(
-                mode = ConnectionMode.TELNET_HTTP,
+
+        viewModel.startOneClickDeployCarHelper(
+            PluginDeployRequest(
                 carIp = carIp,
-                carPort = telnetPort,
+                telnetPort = telnetPort,
                 phoneIp = phoneIp,
                 httpPort = httpPort,
-                apkUri = uri,
-                apkName = meta.displayName,
-                apkSize = meta.sizeBytes,
-                userId = "0",
-                cleanupAfterInstall = true,
                 preferredIface = state.selectedTargetIface,
-                phoneIpManuallyEdited = phoneIpManuallyEdited
+                phoneIpManuallyEdited = phoneIpManuallyEdited,
+                externalApkUri = if (useExternal) state.selectedPluginApkUri else null,
+                externalApkMeta = if (useExternal) state.selectedPluginApkMeta else null
             )
         )
     }
@@ -1095,7 +1164,7 @@ class MainActivity : AppCompatActivity() {
         if (viewModel.coordinator.isTaskRunning()) return
         val carIp = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
         if (carIp.isEmpty()) {
-            viewModel.coordinator.appendLog("[插件拉起] ❌ 请先在首页填写或扫描选择车机地址。")
+            openCarAddressEditorOnHome()
             return
         }
         val telnetPort = if (rbTelnet.isChecked) {
@@ -1107,21 +1176,12 @@ class MainActivity : AppCompatActivity() {
         viewModel.startLaunchCarHelperOnCar(carIp, telnetPort)
     }
 
-    private fun startPairCarHelper() {
+    private fun startPairCarHelper(code: String) {
         if (viewModel.coordinator.isTaskRunning()) return
         val carIp = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
-        val pluginPort = etHelperPort.text.toString().trim().toIntOrNull() ?: CarHelperStore.DEFAULT_PORT
-        val code = etHelperPairCode.text.toString().trim()
+        val pluginPort = currentHelperPort()
         if (carIp.isEmpty()) {
-            viewModel.coordinator.appendLog("[插件配对] ❌ 请先在首页填写或扫描选择车机地址。")
-            return
-        }
-        if (pluginPort !in 1..65535) {
-            viewModel.coordinator.appendLog("[插件配对] ❌ 插件端口无效（默认 18623）。")
-            return
-        }
-        if (code.length != 6 || !code.all { it.isDigit() }) {
-            etHelperPairCode.error = "请输入车机屏幕 6 位数字配对码"
+            openCarAddressEditorOnHome()
             return
         }
         savePrefs()
@@ -1131,25 +1191,23 @@ class MainActivity : AppCompatActivity() {
     private fun startQueryCarHelperStatus() {
         if (viewModel.coordinator.isTaskRunning()) return
         val carIp = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
-        val pluginPort = etHelperPort.text.toString().trim().toIntOrNull() ?: CarHelperStore.DEFAULT_PORT
         if (carIp.isEmpty()) {
-            viewModel.coordinator.appendLog("[插件状态] ❌ 请先在首页填写车机地址。")
+            openCarAddressEditorOnHome()
             return
         }
         savePrefs()
-        viewModel.startQueryCarHelperStatus(carIp, pluginPort)
+        viewModel.startQueryCarHelperStatus(carIp, currentHelperPort())
     }
 
     private fun startEnsureCarHelperAdbShell() {
         if (viewModel.coordinator.isTaskRunning()) return
         val carIp = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
-        val pluginPort = etHelperPort.text.toString().trim().toIntOrNull() ?: CarHelperStore.DEFAULT_PORT
         if (carIp.isEmpty()) {
-            viewModel.coordinator.appendLog("[插件ADB] ❌ 请先在首页填写车机地址。")
+            openCarAddressEditorOnHome()
             return
         }
         savePrefs()
-        viewModel.startEnsureCarHelperAdbShell(carIp, pluginPort)
+        viewModel.startEnsureCarHelperAdbShell(carIp, currentHelperPort())
     }
 
     private fun resolvePhoneIpForTelnet(carIp: String): String {
@@ -1165,7 +1223,7 @@ class MainActivity : AppCompatActivity() {
                 )
                 if (!autoIp.isNullOrBlank()) {
                     setPhoneIpProgrammatically(autoIp)
-                    viewModel.coordinator.appendLog("[网络] 已自动选定手机 HTTP 回传地址: $autoIp（$reason）")
+                    viewModel.coordinator.appendLog("[网络] 已自动选定手机回传地址: $autoIp（$reason）")
                     autoIp
                 } else {
                     phoneIp
@@ -1183,30 +1241,34 @@ class MainActivity : AppCompatActivity() {
 
         val carIp = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
         val mode = selectedMode()
-        val carPort = etCarPort.text.toString().trim().toIntOrNull() ?: defaultPortFor(mode)
+        val carPort = if (mode == ConnectionMode.CAR_HELPER) {
+            currentHelperPort()
+        } else {
+            etCarPort.text.toString().trim().toIntOrNull() ?: defaultPortFor(mode)
+        }
         val httpPort = etHttpPort.text.toString().trim().toIntOrNull() ?: 8088
         val userId = etUserId.text.toString().trim()
         val state = viewModel.uiState.value
         val uri = state.selectedApkUri
 
         if (carIp.isEmpty()) {
-            viewModel.coordinator.appendLog("[错误] 未指定目标车机地址，禁止发起连接。请先输入或点击「查找热点设备」选择。")
+            viewModel.coordinator.appendLog("[错误] 请先选择或填写车机地址。")
             return
         }
         if (carPort !in 1..65535) {
-            viewModel.coordinator.appendLog("[错误] 车机端口无效（车机插件默认 18623，Telnet 默认 23，ADB 默认 5555）。")
+            viewModel.coordinator.appendLog("[错误] 车机端口无效。")
             return
         }
         if (uri == null) {
-            viewModel.coordinator.appendLog("[错误] 请先点击「选择本地 APK」选中安装包。")
+            viewModel.coordinator.appendLog("[错误] 请先选择本地 APK 安装包。")
             return
         }
         if (userId.isNotEmpty() && !userId.all { it.isDigit() }) {
-            viewModel.coordinator.appendLog("[错误] --user 参数必须为纯数字（如 0 或 10），或者留空。")
+            viewModel.coordinator.appendLog("[错误] 安装用户必须为纯数字（如 0），或者留空。")
             return
         }
         if (mode == ConnectionMode.TELNET_HTTP && (httpPort !in 1024..65535)) {
-            viewModel.coordinator.appendLog("[错误] 本地 HTTP 端口建议在 1024~65535 之间（默认 8088）。")
+            viewModel.coordinator.appendLog("[错误] 本地传输端口建议在 1024~65535 之间（默认 8088）。")
             return
         }
 
@@ -1301,7 +1363,7 @@ class MainActivity : AppCompatActivity() {
         val editor = prefs.edit()
             .putString("car_ip", etCarIp.text.toString().trim())
             .putString("car_port", etCarPort.text.toString().trim())
-            .putString("helper_port", etHelperPort.text.toString().trim())
+            .putString("helper_port", carHelperController.etHelperPort.text.toString().trim())
             .putString("http_port", etHttpPort.text.toString().trim())
             .putString("user_id", etUserId.text.toString().trim())
             .putString("channel_mode", mode.name)
@@ -1317,13 +1379,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun restorePrefs() {
         val prefs = getSharedPreferences("flyme_installer_prefs", Context.MODE_PRIVATE)
-        // 首次启动不预填硬编码 IPv6，保留用户主动保存过的地址
         val savedIp = prefs.getString("car_ip", "") ?: ""
         etCarIp.setText(savedIp)
 
         val savedHelperPort = prefs.getString("helper_port", CarHelperStore.DEFAULT_PORT.toString())
             ?.takeIf { it.isNotBlank() } ?: CarHelperStore.DEFAULT_PORT.toString()
-        etHelperPort.setText(savedHelperPort)
+        carHelperController.etHelperPort.setText(savedHelperPort)
 
         val savedManualPhoneIp = prefs.getString("manual_phone_ip", null)
         if (!savedManualPhoneIp.isNullOrBlank()) {
@@ -1342,18 +1403,21 @@ class MainActivity : AppCompatActivity() {
             ConnectionMode.CAR_HELPER -> {
                 rbCarHelper.isChecked = true
                 layoutTelnetHttp.visibility = View.GONE
+                layoutCarPortGroup.visibility = View.GONE
                 layoutCarHelperHint.visibility = View.VISIBLE
                 etCarPort.setText(prefs.getString("car_port", savedHelperPort))
             }
             ConnectionMode.ADB -> {
                 rbAdb.isChecked = true
                 layoutTelnetHttp.visibility = View.GONE
+                layoutCarPortGroup.visibility = View.VISIBLE
                 layoutCarHelperHint.visibility = View.GONE
                 etCarPort.setText(prefs.getString("car_port", "5555"))
             }
             ConnectionMode.TELNET_HTTP -> {
                 rbTelnet.isChecked = true
                 layoutTelnetHttp.visibility = View.VISIBLE
+                layoutCarPortGroup.visibility = View.VISIBLE
                 layoutCarHelperHint.visibility = View.GONE
                 etCarPort.setText(prefs.getString("car_port", "23"))
             }
@@ -1378,7 +1442,6 @@ class MainActivity : AppCompatActivity() {
         activeDialog?.dismiss()
         activeDialog = null
         scrollLog.removeCallbacks(scrollDownRunnable)
-        // 仅取消页面 UI 观察协程，不销毁 ViewModel 中正在进行的任务
         uiScope.cancel()
     }
 }

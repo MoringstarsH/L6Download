@@ -33,7 +33,7 @@ data class InstallerUiState(
     val lastCheck: ChannelCheck? = null,
     val isRunning: Boolean = false,
     val canCancel: Boolean = false,
-    val statusText: String = "一键推送并安装到车机",
+    val statusText: String = "推送并安装",
     val logText: String = "",
     val selectedApkUri: Uri? = null,
     val selectedApkName: String = "",
@@ -43,10 +43,14 @@ data class InstallerUiState(
     val scanDialogEvent: ScanDialogEvent? = null,
     val adbStatusText: String = "车机 ADB 状态：未查询",
     val carHelperPairing: CarHelperPairing? = null,
-    val carHelperStatusText: String = "车机插件状态：未查询（请先配对绑定）",
+    val carHelperStatus: CarHelperStatus? = null,
+    val carHelperStatusError: String? = null,
+    val embeddedCarHelperMeta: EmbeddedCarHelperMeta? = null,
+    val pluginDeployState: PluginDeployState = PluginDeployState.Idle,
+    val awaitingPairingCode: Boolean = false,
     val selectedPluginApkUri: Uri? = null,
     val selectedPluginApkMeta: ApkPackageMeta? = null,
-    val pluginApkValidationText: String = "尚未选择车机插件 APK（需包名 com.flymeauto.carhelper）"
+    val pluginApkValidationText: String = "日常直接使用内置插件即可，无需手动选择。"
 )
 
 /**
@@ -115,11 +119,42 @@ class TaskCoordinator(
     }
 
     fun updateCarHelperPairing(pairing: CarHelperPairing?) {
-        _uiState.update { it.copy(carHelperPairing = pairing) }
+        _uiState.update {
+            it.copy(
+                carHelperPairing = pairing,
+                awaitingPairingCode = if (pairing != null) false else it.awaitingPairingCode
+            )
+        }
     }
 
-    fun updateCarHelperStatusText(text: String) {
-        _uiState.update { it.copy(carHelperStatusText = text) }
+    fun updateCarHelperStatus(status: CarHelperStatus?, error: String? = null) {
+        _uiState.update {
+            it.copy(
+                carHelperStatus = status,
+                carHelperStatusError = error
+            )
+        }
+    }
+
+    fun updateEmbeddedCarHelperMeta(meta: EmbeddedCarHelperMeta?) {
+        _uiState.update { it.copy(embeddedCarHelperMeta = meta) }
+    }
+
+    fun updatePluginDeployState(deployState: PluginDeployState) {
+        _uiState.update { state ->
+            val nextAwaiting = when (deployState) {
+                is PluginDeployState.Completed -> true
+                else -> state.awaitingPairingCode
+            }
+            state.copy(
+                pluginDeployState = deployState,
+                awaitingPairingCode = if (state.carHelperPairing != null) false else nextAwaiting
+            )
+        }
+    }
+
+    fun setAwaitingPairingCode(awaiting: Boolean) {
+        _uiState.update { it.copy(awaitingPairingCode = awaiting) }
     }
 
     fun updateSelectedPluginApk(uri: Uri?, meta: ApkPackageMeta?, validationText: String) {
@@ -218,7 +253,7 @@ class TaskCoordinator(
                         it.copy(
                             isRunning = false,
                             canCancel = false,
-                            statusText = "一键推送并安装到车机"
+                            statusText = "推送并安装"
                         )
                     }
                 }
@@ -278,46 +313,33 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     private var initializedBanner = false
     private val carHelperStore = CarHelperStore(application)
     private val carHelperClient = CarHelperClient()
+    private val embeddedProvider = EmbeddedCarHelperProvider(application)
 
     init {
         coordinator.updateCarHelperPairing(carHelperStore.load())
+        embeddedProvider.cleanupStaleCacheFiles()
+        coordinator.updateEmbeddedCarHelperMeta(embeddedProvider.readMetaOrNull())
     }
 
     fun ensureStartupBanner() {
         if (initializedBanner) return
         initializedBanner = true
-        coordinator.appendLog("L6Download 1.5.1 已就绪")
-        coordinator.appendLog("支持「车机插件（L6Helper，免远程 ADB）」「Telnet」与「无线 ADB」三通道。")
-    }
-
-    fun inspectAndSelectPluginApk(uri: Uri, name: String, size: Long) {
-        val appCtx = getApplication<Application>()
-        coordinator.launchExclusive("正在校验车机插件 APK 元信息...", cancellable = false) { ctx ->
-            val meta = ApkMetadataInspector.inspectApkUri(appCtx, uri, name, size)
-            when (val validation = ApkMetadataInspector.validateCarHelperMeta(meta)) {
-                is CarHelperApkValidation.Valid -> {
-                    val m = validation.meta
-                    val text = "✅ 已通过插件校验：${m.packageName} · v${m.versionName} (${m.versionCode}) · ${m.displayName}"
-                    coordinator.updateSelectedPluginApk(uri, m, text)
-                    ctx.log("[插件校验] $text")
-                }
-                is CarHelperApkValidation.Invalid -> {
-                    val text = "❌ ${validation.reason}"
-                    coordinator.updateSelectedPluginApk(null, null, text)
-                    ctx.log("[插件校验] $text")
-                }
-            }
+        coordinator.appendLog("L6Download 1.6.0 已就绪")
+        val embeddedVer = uiState.value.embeddedCarHelperMeta?.versionName
+        if (!embeddedVer.isNullOrBlank()) {
+            coordinator.appendLog("已内置车机插件 L6Helper v$embeddedVer，可在「更多能力 → 车机插件」一键部署。")
+        } else {
+            coordinator.appendLog("支持「车机插件」「Telnet」与「无线 ADB」三种通道。")
         }
     }
 
-    fun startInstallCarHelperPlugin(config: InstallConfig) {
+    fun setAwaitingPairingCode(awaiting: Boolean) {
+        coordinator.setAwaitingPairingCode(awaiting)
+    }
+
+    fun startOneClickDeployCarHelper(request: PluginDeployRequest) {
         val appCtx = getApplication<Application>()
-        val meta = uiState.value.selectedPluginApkMeta
-        if (meta == null || meta.packageName != ApkMetadataInspector.CAR_HELPER_PACKAGE) {
-            coordinator.appendLog("[插件部署] ❌ 请先选择并通过包名校验的 L6Helper 插件 APK。")
-            return
-        }
-        coordinator.launchExclusive("正在通过 Telnet 推送安装车机插件...", cancellable = true) { ctx ->
+        coordinator.launchExclusive("正在一键部署车机插件...", cancellable = true) { ctx ->
             val engine = CarInstallerEngine(
                 context = appCtx,
                 log = ctx.log,
@@ -327,21 +349,45 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                 onSecretRegistered = ctx.registerSecret,
                 onSecretUnregistered = ctx.unregisterSecret
             )
-            val result = engine.execute(config.copy(mode = ConnectionMode.TELNET_HTTP))
-            if (!ctx.isCancelled()) {
-                ctx.log("[插件部署] 安装结果：${result.message}")
-                if (result.outcome == InstallOutcome.SUCCESS) {
-                    ctx.log("[插件部署] ✅ 插件已安装完成！可点击「一键拉起车机插件界面」查看车机 6 位配对码。")
+            val deployer = CarHelperDeployer(
+                embeddedProvider = embeddedProvider,
+                installExecutor = { cfg -> engine.execute(cfg) },
+                telnetFactory = { host, port -> TelnetClient(host, port, connectTimeoutMs = 8_000) },
+                registerResource = ctx.registerResource,
+                unregisterResource = ctx.unregisterResource,
+                isCancelled = ctx.isCancelled,
+                log = ctx.log,
+                onStateChanged = { state -> coordinator.updatePluginDeployState(state) }
+            )
+            deployer.deploy(request)
+        }
+    }
+
+    fun inspectAndSelectPluginApk(uri: Uri, name: String, size: Long) {
+        val appCtx = getApplication<Application>()
+        coordinator.launchExclusive("正在校验外部插件包...", cancellable = false) { ctx ->
+            val meta = ApkMetadataInspector.inspectApkUri(appCtx, uri, name, size)
+            when (val validation = ApkMetadataInspector.validateCarHelperMeta(meta)) {
+                is CarHelperApkValidation.Valid -> {
+                    val m = validation.meta
+                    val text = "已选择外部插件：L6Helper v${m.versionName} (${m.displayName})"
+                    coordinator.updateSelectedPluginApk(uri, m, text)
+                    ctx.log("[插件校验] $text")
+                }
+                is CarHelperApkValidation.Invalid -> {
+                    val text = "校验未通过：${validation.reason}"
+                    coordinator.updateSelectedPluginApk(null, null, text)
+                    ctx.log("[插件校验] $text")
                 }
             }
         }
     }
 
     fun startLaunchCarHelperOnCar(carIp: String, telnetPort: Int) {
-        coordinator.launchExclusive("正在通过 Telnet 拉起车机插件界面...", cancellable = true) { ctx ->
+        coordinator.launchExclusive("正在打开车机端插件界面...", cancellable = true) { ctx ->
             val cleanHost = LocalApkHttpServer.normalizeHost(carIp)
             ctx.log("========================================")
-            ctx.log("[插件拉起] 连接 Telnet ${LocalApkHttpServer.formatHostForUrl(cleanHost)}:$telnetPort ...")
+            ctx.log("[插件拉起] 连接车机 ${LocalApkHttpServer.formatHostForUrl(cleanHost)}:$telnetPort ...")
             val telnet = TelnetClient(cleanHost, telnetPort, connectTimeoutMs = 8_000).also { ctx.registerResource(it) }
             try {
                 telnet.connect {}
@@ -351,9 +397,9 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                     if (line.isNotBlank()) ctx.log("[车机] $line")
                 }
                 if (res.exitCode == 0 && !res.output.contains("Error:", ignoreCase = true)) {
-                    ctx.log("[插件拉起] ✅ 已在车机屏幕打开 L6Helper，请查看屏幕上的局域网地址和 6 位配对码。")
+                    ctx.log("[插件拉起] 已在车机屏幕打开 L6Helper，请查看 6 位配对码。")
                 } else {
-                    ctx.log("[插件拉起] ⚠️ 拉起返回码 ${res.exitCode}，请确认已成功安装 L6Helper。")
+                    ctx.log("[插件拉起] 拉起返回码 ${res.exitCode}，请确认车机已安装 L6Helper。")
                 }
             } finally {
                 ctx.unregisterResource(telnet)
@@ -367,7 +413,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
         coordinator.launchExclusive("正在与车机插件配对...", cancellable = true) { ctx ->
             ctx.log("========================================")
             ctx.log("[插件配对] 连接 ${LocalApkHttpServer.formatHostForUrl(cleanHost)}:$pluginPort 并校验 6 位配对码 ...")
-            val resp = carHelperClient.pair(cleanHost, pluginPort, pairingCode, "L6Download-1.5.1")
+            val resp = carHelperClient.pair(cleanHost, pluginPort, pairingCode, "L6Download-1.6.0")
             ctx.registerSecret(resp.token)
             try {
                 val pairing = CarHelperPairing(
@@ -379,9 +425,10 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                 )
                 carHelperStore.save(pairing)
                 coordinator.updateCarHelperPairing(pairing)
-                ctx.log("[插件配对] ✅ 配对成功（deviceId=${resp.deviceId}），Bearer Token 已保存至不备份目录。")
+                coordinator.updatePluginDeployState(PluginDeployState.Idle)
+                ctx.log("[插件配对] 配对成功，凭证已加密保存在本机安全目录。")
                 val st = carHelperClient.status(cleanHost, pluginPort, resp.token)
-                coordinator.updateCarHelperStatusText(st.toDisplaySummary())
+                coordinator.updateCarHelperStatus(st, error = null)
                 ctx.log("[插件状态] ${st.toDisplaySummary()}")
             } finally {
                 ctx.unregisterSecret(resp.token)
@@ -392,25 +439,27 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     fun unpairCarHelper() {
         carHelperStore.clear()
         coordinator.updateCarHelperPairing(null)
-        coordinator.updateCarHelperStatusText("车机插件状态：已解除配对（请重新输入车机 6 位配对码）")
-        coordinator.appendLog("[插件配对] 已清除本地车机插件配对凭证。")
+        coordinator.updateCarHelperStatus(null, error = null)
+        coordinator.updatePluginDeployState(PluginDeployState.Idle)
+        coordinator.setAwaitingPairingCode(false)
+        coordinator.appendLog("[插件配对] 已解除当前车机插件配对。")
     }
 
     fun startQueryCarHelperStatus(carIp: String, pluginPort: Int) {
         val cleanHost = LocalApkHttpServer.normalizeHost(carIp)
         val pairing = carHelperStore.load()
         if (pairing == null) {
-            coordinator.appendLog("[插件状态] ❌ 尚未配对，请先输入车机屏幕 6 位配对码完成绑定。")
+            coordinator.appendLog("[插件状态] 尚未配对车机插件。")
             return
         }
-        coordinator.launchExclusive("正在查询车机插件与本机 ADB Shell 状态...", cancellable = true) { ctx ->
+        coordinator.launchExclusive("正在刷新车机插件状态...", cancellable = true) { ctx ->
             ctx.registerSecret(pairing.token)
             try {
                 val st = carHelperClient.status(cleanHost, pluginPort, pairing.token)
-                coordinator.updateCarHelperStatusText(st.toDisplaySummary())
+                coordinator.updateCarHelperStatus(st, error = null)
                 ctx.log("[插件状态]\n${st.toDisplaySummary()}")
             } catch (e: Throwable) {
-                coordinator.updateCarHelperStatusText("车机插件状态：❌ 查询失败（${e.message ?: e.javaClass.simpleName}）")
+                coordinator.updateCarHelperStatus(null, error = e.message ?: e.javaClass.simpleName)
                 throw e
             } finally {
                 ctx.unregisterSecret(pairing.token)
@@ -422,18 +471,18 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
         val cleanHost = LocalApkHttpServer.normalizeHost(carIp)
         val pairing = carHelperStore.load()
         if (pairing == null) {
-            coordinator.appendLog("[插件ADB] ❌ 尚未配对，请先完成 6 位配对码绑定。")
+            coordinator.appendLog("[插件ADB] 尚未配对车机插件。")
             return
         }
-        coordinator.launchExclusive("正在触发车机初始化本机无线 ADB Shell...", cancellable = true) { ctx ->
+        coordinator.launchExclusive("正在初始化车机本机无线 ADB...", cancellable = true) { ctx ->
             ctx.registerSecret(pairing.token)
             try {
-                ctx.log("[插件ADB] 正在请求车机端执行本机无线 ADB Shell 初始化/刷新 ...")
+                ctx.log("[插件ADB] 正在请求车机初始化本机无线 ADB ...")
                 val st = carHelperClient.ensureAdbShell(cleanHost, pluginPort, pairing.token)
-                coordinator.updateCarHelperStatusText(st.toDisplaySummary())
-                ctx.log("[插件ADB] 车机最新状态：\n${st.toDisplaySummary()}")
+                coordinator.updateCarHelperStatus(st, error = null)
+                ctx.log("[插件ADB] 最新状态：\n${st.toDisplaySummary()}")
             } catch (e: Throwable) {
-                coordinator.updateCarHelperStatusText("车机插件状态：❌ 初始化失败（${e.message ?: e.javaClass.simpleName}）")
+                coordinator.updateCarHelperStatus(null, error = e.message ?: e.javaClass.simpleName)
                 throw e
             } finally {
                 ctx.unregisterSecret(pairing.token)
@@ -466,7 +515,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                 false
             }
             if (ok) {
-                ctx.log("[本机调试] ✅ 配对成功！以后无需再输入配对码，正在扫描热点设备 ...")
+                ctx.log("[本机调试] 配对成功，正在扫描热点设备 ...")
                 val result = HotspotIpv6Scanner.scanHotspotDevices(
                     context = appCtx,
                     targetPort = onSuccessScanPort,
@@ -477,7 +526,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                     ctx.emitScanDialog(result, onSuccessScanPort)
                 }
             } else {
-                ctx.log("[本机调试] ❌ 配对未成功，请确认配对弹窗未关闭且端口/6位码正确。")
+                ctx.log("[本机调试] 配对未成功，请确认配对弹窗未关闭且端口与 6 位码正确。")
             }
         }
     }
@@ -525,7 +574,6 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-
     fun startQueryCarAdbStatus(carIp: String, telnetPort: Int) {
         coordinator.launchExclusive("正在查询车机 ADB 状态...", cancellable = true) { ctx ->
             val manager = CarAdbControlManager(
@@ -538,7 +586,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                 val status = manager.queryStatus(carIp, ctx.log)
                 coordinator.updateAdbStatusText("车机 ADB 状态：${status.toDisplaySummary()}")
             } catch (e: Throwable) {
-                coordinator.updateAdbStatusText("车机 ADB 状态：❌ 查询失败（请确认 Telnet $telnetPort 可达）")
+                coordinator.updateAdbStatusText("车机 ADB 状态：查询失败（请确认车机 Telnet $telnetPort 可达）")
                 throw e
             }
         }
@@ -556,7 +604,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                 val status = manager.enableAdb(carIp, ctx.log)
                 coordinator.updateAdbStatusText("车机 ADB 状态：${status.toDisplaySummary()}")
             } catch (e: Throwable) {
-                coordinator.updateAdbStatusText("车机 ADB 状态：❌ 开启失败（请确认 Telnet $telnetPort 可达）")
+                coordinator.updateAdbStatusText("车机 ADB 状态：开启失败（请确认车机 Telnet $telnetPort 可达）")
                 throw e
             }
         }
@@ -574,7 +622,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                 val status = manager.disableAdb(carIp, ctx.log)
                 coordinator.updateAdbStatusText("车机 ADB 状态：${status.toDisplaySummary()}")
             } catch (e: Throwable) {
-                coordinator.updateAdbStatusText("车机 ADB 状态：❌ 关闭失败（请确认 Telnet $telnetPort 可达）")
+                coordinator.updateAdbStatusText("车机 ADB 状态：关闭失败（请确认车机 Telnet $telnetPort 可达）")
                 throw e
             }
         }

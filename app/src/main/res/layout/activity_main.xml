@@ -1,731 +1,1787 @@
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto"
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/rootContainer"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:paddingLeft="18dp"
-    android:paddingRight="18dp">
+    android:background="#FFFFFF"
+    android:orientation="vertical">
+
+    <!-- 顶栏 1：首页 / 更多能力主导航（固定不滚动，绝不裁切下方卡片） -->
     <LinearLayout
+        android:id="@+id/mainHeader"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="horizontal"
+        android:background="#FFFFFF"
         android:gravity="center_vertical"
-        android:minHeight="76dp">
+        android:minHeight="64dp"
+        android:orientation="horizontal"
+        android:paddingLeft="18dp"
+        android:paddingTop="8dp"
+        android:paddingRight="12dp"
+        android:paddingBottom="4dp">
+
         <RadioGroup
+            android:id="@+id/pages"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:orientation="horizontal"
+            android:layout_weight="1"
             android:gravity="center_vertical"
-            android:id="@+id/pages"
-            android:layout_weight="1">
-            <RadioButton style="@style/Tab"
-                android:checked="true"
+            android:orientation="horizontal">
+
+            <RadioButton
                 android:id="@+id/tabInstall"
+                style="@style/Tab"
+                android:checked="true"
                 android:text="安装 APK" />
-            <RadioButton style="@style/Tab"
+
+            <RadioButton
                 android:id="@+id/tabMore"
-                android:text="更多能力"
-                android:layout_marginStart="18dp" />
+                style="@style/Tab"
+                android:layout_marginStart="20dp"
+                android:text="更多能力" />
         </RadioGroup>
+
         <ImageButton
+            android:id="@+id/history"
             android:layout_width="48dp"
             android:layout_height="48dp"
-            android:src="@drawable/ic_history"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="操作记录"
-            android:id="@+id/history" />
+            android:src="@drawable/ic_history" />
     </LinearLayout>
+
+    <!-- 顶栏 2：二级详情页固定返回栏 -->
+    <LinearLayout
+        android:id="@+id/detailHeader"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#FFFFFF"
+        android:gravity="center_vertical"
+        android:minHeight="58dp"
+        android:orientation="horizontal"
+        android:paddingLeft="6dp"
+        android:paddingRight="10dp"
+        android:visibility="gone">
+
+        <ImageButton
+            android:id="@+id/toolBack"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="返回"
+            android:src="@drawable/ic_back" />
+
+        <TextView
+            android:id="@+id/detailTitle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="车机插件"
+            android:textColor="#131E32"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <ImageButton
+            android:id="@+id/btnDetailRefresh"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="刷新状态"
+            android:src="@drawable/ic_refresh"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/btnClearLog"
+            style="@style/Action.TextLink"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="清空"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <View
+        android:id="@+id/detailHeaderDivider"
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="#EDF1F6"
+        android:visibility="gone" />
+
     <androidx.core.widget.NestedScrollView
+        android:id="@+id/mainScroll"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
+        android:clipToPadding="false"
         android:fillViewport="true"
-        android:id="@+id/mainScroll">
+        android:paddingLeft="18dp"
+        android:paddingTop="10dp"
+        android:paddingRight="18dp"
+        android:paddingBottom="20dp">
+
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:paddingBottom="12dp">
-            <TextView style="@style/ToolRow"
-                android:id="@+id/toolBack"
-                android:minHeight="48dp"
-                android:drawableStart="@drawable/ic_back"
-                android:drawableEnd="@null"
-                android:text="返回"
-                android:visibility="gone" />
-            <LinearLayout style="@style/Panel"
-                android:background="@drawable/ink"
-                android:paddingTop="8dp"
+            android:orientation="vertical">
+
+            <!-- 操作记录页 -->
+            <LinearLayout
                 android:id="@+id/historyPanel"
+                style="@style/Panel"
+                android:layout_marginTop="4dp"
+                android:background="@drawable/ink"
+                android:paddingTop="14dp"
                 android:visibility="gone">
-                <LinearLayout
-                    android:orientation="horizontal"
-                    android:gravity="center_vertical"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content">
-                    <TextView style="@style/Heading"
-                        android:textColor="#FFFFFF"
-                        android:layout_width="0dp"
-                        android:layout_weight="1"
-                        android:text="操作记录" />
-                    <Button style="@style/Action.Soft"
-                        android:layout_width="wrap_content"
-                        android:minHeight="48dp"
-                        android:layout_marginTop="0dp"
-                        android:id="@+id/btnClearLog"
-                        android:text="清空" />
-                </LinearLayout>
+
                 <ScrollView
-                    android:layout_height="360dp"
-                    android:nestedScrollingEnabled="true"
                     android:id="@+id/scrollLog"
-                    android:layout_width="match_parent">
-                    <TextView style="@style/Label"
-                        android:textColor="#C6EAE4"
+                    android:layout_width="match_parent"
+                    android:layout_height="420dp"
+                    android:nestedScrollingEnabled="true">
+
+                    <TextView
+                        android:id="@+id/tvLog"
+                        style="@style/Label"
+                        android:layout_marginTop="0dp"
                         android:fontFamily="monospace"
-                        android:textSize="13sp"
+                        android:textColor="#C6EAE4"
                         android:textIsSelectable="true"
-                        android:id="@+id/tvLog" />
+                        android:textSize="13sp" />
                 </ScrollView>
             </LinearLayout>
+
+            <!-- 首页：银河车机主视觉卡片 -->
             <FrameLayout
+                android:id="@+id/hero"
                 android:layout_width="match_parent"
                 android:layout_height="212dp"
-                android:contentDescription="切换车机"
                 android:clickable="true"
+                android:contentDescription="切换车机"
                 android:focusable="true"
-                android:foreground="?attr/selectableItemBackground"
-                android:id="@+id/hero">
+                android:foreground="?attr/selectableItemBackground">
+
                 <ImageView
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
-                    android:src="@drawable/galaxy_sky"
                     android:importantForAccessibility="no"
-                    android:scaleType="fitXY" />
-                <LinearLayout android:id="@+id/heroContent"
+                    android:scaleType="fitXY"
+                    android:src="@drawable/galaxy_sky" />
+
+                <LinearLayout
+                    android:id="@+id/heroContent"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:gravity="center"
                     android:layout_gravity="center"
+                    android:gravity="center"
+                    android:orientation="vertical"
                     android:paddingTop="40dp"
                     android:paddingBottom="38dp">
+
                     <ImageView
                         android:layout_width="76dp"
                         android:layout_height="36dp"
-                        android:src="@drawable/galaxy_badge"
-                        android:importantForAccessibility="no" />
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/galaxy_badge" />
+
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="吉利银河"
-                        android:textSize="21sp"
-                        android:textColor="#FFFFFF"
-                        android:textStyle="bold"
+                        android:layout_marginTop="6dp"
                         android:gravity="center"
                         android:letterSpacing="0.08"
-                        android:layout_marginTop="6dp" />
+                        android:text="吉利银河"
+                        android:textColor="#FFFFFF"
+                        android:textSize="21sp"
+                        android:textStyle="bold" />
+
                     <TextView
+                        android:id="@+id/channelLabel"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="未选择车机"
-                        android:textSize="13sp"
-                        android:textColor="#DFECFF"
-                        android:gravity="center"
                         android:layout_marginTop="5dp"
-                        android:id="@+id/channelLabel" />
+                        android:gravity="center"
+                        android:text="未选择车机"
+                        android:textColor="#DFECFF"
+                        android:textSize="13sp" />
                 </LinearLayout>
+
                 <TextView
+                    android:id="@+id/switchLabel"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="切换"
-                    android:textSize="13sp"
-                    android:textColor="#FFFFFF"
                     android:layout_gravity="top|end"
-                    android:layout_marginEnd="16dp"
                     android:layout_marginTop="14dp"
+                    android:layout_marginEnd="16dp"
                     android:drawableStart="@drawable/ic_swap"
                     android:drawablePadding="5dp"
-                    android:id="@+id/switchLabel" />
+                    android:text="切换"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13sp" />
             </FrameLayout>
+
+            <!-- 车机地址编辑区（点击主视觉卡片展开） -->
             <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:visibility="gone"
-                android:paddingTop="8dp"
-                android:id="@+id/connection">
-                <EditText style="@style/Field"
-                    android:hint="输入 IPv6 或 IPv4 地址"
-                    android:inputType="textVisiblePassword|textNoSuggestions"
-                    android:id="@+id/etCarIp" />
-                <LinearLayout
-                    android:orientation="horizontal"
-                    android:gravity="center_vertical"
+                android:id="@+id/connection"
+                style="@style/GalaxyCard"
+                android:layout_marginTop="12dp"
+                android:visibility="gone">
+
+                <TextView
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content">
-                    <Button style="@style/Action.Soft"
-                        android:layout_width="0dp"
-                        android:layout_weight="1"
+                    android:layout_height="wrap_content"
+                    android:text="目标车机地址"
+                    android:textColor="#131E32"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <EditText
+                    android:id="@+id/etCarIp"
+                    style="@style/Field"
+                    android:layout_marginTop="8dp"
+                    android:hint="输入 IPv6 或 IPv4 地址"
+                    android:inputType="textVisiblePassword|textNoSuggestions" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <Button
                         android:id="@+id/btnScanHotspot"
-                        android:text="查找热点设备" />
-                    <Button style="@style/Action.Soft"
-                        android:layout_marginStart="8dp"
+                        style="@style/Action.Soft"
                         android:layout_width="0dp"
                         android:layout_weight="1"
+                        android:text="查找热点设备" />
+
+                    <Button
                         android:id="@+id/btnTestConn"
+                        style="@style/Action.Soft"
+                        android:layout_width="0dp"
+                        android:layout_marginStart="10dp"
+                        android:layout_weight="1"
                         android:text="测试连接" />
                 </LinearLayout>
             </LinearLayout>
+
+            <!-- 首页：安装 APK 主区 -->
             <LinearLayout
+                android:id="@+id/installPage"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:id="@+id/installPage">
+                android:orientation="vertical">
+
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="horizontal"
+                    android:layout_marginTop="18dp"
                     android:gravity="center_vertical"
-                    android:layout_marginTop="18dp">
+                    android:orientation="horizontal">
+
                     <TextView
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
+                        android:layout_weight="1"
                         android:text="安装包"
-                        android:textSize="18sp"
                         android:textColor="#131E32"
-                        android:textStyle="bold"
-                        android:layout_weight="1" />
+                        android:textSize="18sp"
+                        android:textStyle="bold" />
+
                     <Button
+                        android:id="@+id/btnPickApk"
+                        style="@style/Widget.MaterialComponents.Button.TextButton"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
+                        android:minWidth="48dp"
                         android:minHeight="48dp"
+                        android:padding="0dp"
                         android:text="选择"
                         android:textColor="#215BD7"
-                        android:textSize="14sp"
-                        android:minWidth="48dp"
-                        android:padding="0dp"
-                        android:id="@+id/btnPickApk" style="@style/Widget.MaterialComponents.Button.TextButton" />
+                        android:textSize="14sp" />
                 </LinearLayout>
+
                 <LinearLayout
+                    android:id="@+id/fileRow"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="horizontal"
-                    android:gravity="center_vertical"
                     android:background="@drawable/apk_row"
-                    android:padding="16dp"
-                    android:minHeight="90dp"
                     android:clickable="true"
                     android:focusable="true"
                     android:foreground="?attr/selectableItemBackground"
-                    android:id="@+id/fileRow">
+                    android:gravity="center_vertical"
+                    android:minHeight="88dp"
+                    android:orientation="horizontal"
+                    android:padding="16dp">
+
                     <ImageView
                         android:layout_width="46dp"
                         android:layout_height="52dp"
-                        android:src="@drawable/apk_document"
-                        android:importantForAccessibility="no" />
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/apk_document" />
+
                     <LinearLayout
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:orientation="vertical"
                         android:layout_marginStart="14dp"
                         android:layout_marginEnd="6dp"
-                        android:layout_weight="1">
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
                         <TextView
+                            android:id="@+id/tvSelectedFile"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="选择本地 APK"
-                            android:textSize="16sp"
-                            android:textColor="#131E32"
-                            android:textStyle="bold"
-                            android:maxLines="2"
                             android:ellipsize="end"
-                            android:id="@+id/tvSelectedFile" />
+                            android:maxLines="2"
+                            android:text="选择本地 APK"
+                            android:textColor="#131E32"
+                            android:textSize="16sp"
+                            android:textStyle="bold" />
+
                         <TextView
+                            android:id="@+id/fileInfo"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="从手机存储选择"
-                            android:textSize="13sp"
-                            android:textColor="#60718B"
                             android:layout_marginTop="4dp"
-                            android:id="@+id/fileInfo" />
+                            android:text="从手机存储选择"
+                            android:textColor="#60718B"
+                            android:textSize="13sp" />
                     </LinearLayout>
+
                     <ImageView
                         android:layout_width="18dp"
                         android:layout_height="18dp"
-                        android:src="@drawable/ic_next"
-                        android:importantForAccessibility="no" />
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_next" />
                 </LinearLayout>
+
                 <LinearLayout
+                    android:id="@+id/toggleOptions"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="horizontal"
-                    android:gravity="center_vertical"
-                    android:layout_marginTop="15dp"
-                    android:minHeight="76dp"
+                    android:layout_marginTop="14dp"
                     android:background="?attr/selectableItemBackground"
                     android:clickable="true"
                     android:focusable="true"
-                    android:id="@+id/toggleOptions">
-                    <ImageView
-                        android:layout_width="24dp"
-                        android:layout_height="24dp"
-                        android:src="@drawable/ic_tune"
-                        android:importantForAccessibility="no"
-                        android:layout_marginStart="5dp" />
+                    android:gravity="center_vertical"
+                    android:minHeight="72dp"
+                    android:orientation="horizontal"
+                    android:paddingLeft="4dp"
+                    android:paddingRight="4dp">
+
+                    <FrameLayout
+                        android:layout_width="42dp"
+                        android:layout_height="42dp"
+                        android:background="@drawable/bg_icon_tile_soft">
+
+                        <ImageView
+                            android:layout_width="22dp"
+                            android:layout_height="22dp"
+                            android:layout_gravity="center"
+                            android:importantForAccessibility="no"
+                            android:src="@drawable/ic_tune" />
+                    </FrameLayout>
+
                     <LinearLayout
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:orientation="vertical"
                         android:layout_marginStart="14dp"
-                        android:layout_weight="1">
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
                         <TextView
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:text="安装选项"
-                            android:textSize="16sp"
                             android:textColor="#131E32"
+                            android:textSize="16sp"
                             android:textStyle="bold" />
+
                         <TextView
+                            android:id="@+id/optionSummary"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="自动匹配地址"
-                            android:textSize="13sp"
-                            android:textColor="#60718B"
                             android:layout_marginTop="3dp"
-                            android:id="@+id/optionSummary" />
+                            android:text="自动匹配地址 · 安装后清理"
+                            android:textColor="#60718B"
+                            android:textSize="13sp" />
                     </LinearLayout>
+
                     <ImageView
+                        android:id="@+id/optionArrow"
                         android:layout_width="18dp"
                         android:layout_height="18dp"
-                        android:src="@drawable/ic_next"
                         android:importantForAccessibility="no"
-                        android:id="@+id/optionArrow" />
+                        android:src="@drawable/ic_next" />
                 </LinearLayout>
-                <LinearLayout style="@style/Panel"
-                    android:visibility="gone"
-                    android:id="@+id/options">
-                    <TextView style="@style/Heading"
-                        android:text="安装通道" />
+
+                <LinearLayout
+                    android:id="@+id/options"
+                    style="@style/Panel"
+                    android:layout_marginTop="6dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        style="@style/Heading"
+                        android:text="安装通道"
+                        android:textSize="15sp" />
+
                     <RadioGroup
-                        android:orientation="horizontal"
                         android:id="@+id/rgMode"
                         android:layout_width="match_parent"
-                        android:layout_height="wrap_content">
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_segment_group"
+                        android:orientation="horizontal"
+                        android:padding="4dp">
+
                         <RadioButton
-                            android:layout_height="48dp"
-                            android:layout_width="0dp"
-                            android:layout_weight="1.2"
                             android:id="@+id/rbCarHelper"
+                            style="@style/SegmentTab"
                             android:text="车机插件" />
+
                         <RadioButton
-                            android:layout_height="48dp"
-                            android:layout_width="0dp"
-                            android:layout_weight="1"
                             android:id="@+id/rbTelnet"
+                            style="@style/SegmentTab"
                             android:text="Telnet" />
+
                         <RadioButton
-                            android:layout_height="48dp"
-                            android:layout_width="0dp"
-                            android:layout_weight="0.9"
                             android:id="@+id/rbAdb"
-                            android:text="ADB" />
+                            style="@style/SegmentTab"
+                            android:text="无线 ADB" />
                     </RadioGroup>
+
                     <LinearLayout
-                        android:orientation="vertical"
-                        android:visibility="gone"
                         android:id="@+id/layoutCarHelperHint"
                         android:layout_width="match_parent"
-                        android:layout_height="wrap_content">
-                        <TextView style="@style/Label"
-                            android:id="@+id/tvCarHelperHint"
-                            android:text="推荐通道（免远程 ADB）：通过车机插件 L6Helper 直接流式校验上传并调用本机无线 ADB Shell 安装。" />
-                        <Button style="@style/Action.Soft"
-                            android:id="@+id/btnOpenHelperFromOptions"
-                            android:text="前往配对 / 安装车机插件" />
-                    </LinearLayout>
-                    <TextView style="@style/Label"
-                        android:text="车机端口" />
-                    <EditText style="@style/Field"
-                        android:hint="23"
-                        android:inputType="number"
-                        android:id="@+id/etCarPort" />
-                    <LinearLayout
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:background="@drawable/bg_notice_soft"
                         android:orientation="vertical"
+                        android:padding="12dp"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:id="@+id/tvCarHelperHint"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:lineSpacingExtra="2dp"
+                            android:text="使用车机插件直连传输，免开启远程 ADB。"
+                            android:textColor="#2A4670"
+                            android:textSize="13sp" />
+
+                        <Button
+                            android:id="@+id/btnOpenHelperFromOptions"
+                            style="@style/Action.TextLink"
+                            android:layout_marginTop="2dp"
+                            android:minHeight="36dp"
+                            android:paddingLeft="0dp"
+                            android:text="管理车机插件与配对 ›" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/layoutCarPortGroup"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/Label"
+                            android:text="车机端口" />
+
+                        <EditText
+                            android:id="@+id/etCarPort"
+                            style="@style/Field"
+                            android:hint="23"
+                            android:inputType="number" />
+                    </LinearLayout>
+
+                    <LinearLayout
                         android:id="@+id/layoutTelnetHttp"
                         android:layout_width="match_parent"
-                        android:layout_height="wrap_content">
-                        <TextView style="@style/Label"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/Label"
                             android:text="手机地址" />
-                        <EditText style="@style/Field"
+
+                        <EditText
+                            android:id="@+id/etPhoneIp"
+                            style="@style/Field"
                             android:hint="自动匹配本机地址"
-                            android:inputType="textVisiblePassword|textNoSuggestions"
-                            android:id="@+id/etPhoneIp" />
-                        <TextView style="@style/Label"
-                            android:text="手机 HTTP 端口" />
+                            android:inputType="textVisiblePassword|textNoSuggestions" />
+
+                        <TextView
+                            style="@style/Label"
+                            android:text="手机传输端口" />
+
                         <LinearLayout
-                            android:orientation="horizontal"
-                            android:gravity="center_vertical"
                             android:layout_width="match_parent"
-                            android:layout_height="wrap_content">
-                            <EditText style="@style/Field"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <EditText
+                                android:id="@+id/etHttpPort"
+                                style="@style/Field"
+                                android:layout_width="0dp"
+                                android:layout_weight="1"
                                 android:hint="8088"
-                                android:inputType="number"
-                                android:layout_width="0dp"
-                                android:layout_weight="1"
-                                android:id="@+id/etHttpPort" />
-                            <Button style="@style/Action.Soft"
-                                android:layout_width="0dp"
-                                android:layout_weight="1"
-                                android:layout_marginStart="8dp"
+                                android:inputType="number" />
+
+                            <Button
                                 android:id="@+id/btnRefreshIp"
+                                style="@style/Action.Soft"
+                                android:layout_width="0dp"
+                                android:layout_marginStart="8dp"
+                                android:layout_marginTop="6dp"
+                                android:layout_weight="1"
+                                android:minHeight="48dp"
                                 android:text="刷新地址" />
                         </LinearLayout>
                     </LinearLayout>
-                    <TextView style="@style/Label"
+
+                    <TextView
+                        style="@style/Label"
                         android:text="安装用户（可选）" />
-                    <EditText style="@style/Field"
+
+                    <EditText
+                        android:id="@+id/etUserId"
+                        style="@style/Field"
                         android:hint="留空使用系统默认值"
-                        android:inputType="number"
-                        android:id="@+id/etUserId" />
+                        android:inputType="number" />
+
                     <CheckBox
-                        android:minHeight="48dp"
                         android:id="@+id/cbCleanup"
-                        android:text="安装后清理车机临时文件"
                         android:layout_width="match_parent"
-                        android:layout_height="wrap_content" />
-                </LinearLayout>
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="horizontal"
-                    android:gravity="center_vertical"
-                    android:layout_marginTop="10dp"
-                    android:minHeight="72dp"
-                    android:background="@drawable/apk_row"
-                    android:padding="14dp"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:foreground="?attr/selectableItemBackground"
-                    android:id="@+id/openHelperQuick">
-                    <ImageView
-                        android:layout_width="24dp"
-                        android:layout_height="24dp"
-                        android:src="@drawable/ic_terminal"
-                        android:importantForAccessibility="no" />
-                    <LinearLayout
-                        android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:orientation="vertical"
-                        android:layout_marginStart="14dp"
-                        android:layout_weight="1">
-                        <TextView
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:text="车机插件（L6Helper · 免远程 ADB）"
-                            android:textSize="15sp"
-                            android:textColor="#131E32"
-                            android:textStyle="bold" />
-                        <TextView
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:text="部署插件、6 位码配对与查看本机无线 ADB Shell"
-                            android:textSize="12sp"
-                            android:textColor="#60718B"
-                            android:layout_marginTop="3dp"
-                            android:id="@+id/tvHelperQuickSummary" />
-                    </LinearLayout>
-                    <ImageView
-                        android:layout_width="18dp"
-                        android:layout_height="18dp"
-                        android:src="@drawable/ic_next"
-                        android:importantForAccessibility="no" />
+                        android:layout_marginTop="6dp"
+                        android:minHeight="44dp"
+                        android:text="安装后清理车机临时文件"
+                        android:textColor="#3B4D66"
+                        android:textSize="14sp" />
                 </LinearLayout>
             </LinearLayout>
+
+            <!-- 更多能力页 + 二级详情页容器 -->
             <LinearLayout
-                android:orientation="vertical"
-                android:visibility="gone"
                 android:id="@+id/morePage"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content">
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <!-- 1. 更多能力：清爽银河分组导航列表 -->
                 <LinearLayout
                     android:id="@+id/toolMenu"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical">
-                    <TextView style="@style/ToolGroup" android:text="车机插件（推荐）" />
-                    <LinearLayout style="@style/ToolRow"
+
+                    <TextView
+                        style="@style/ToolGroup"
+                        android:layout_marginTop="4dp"
+                        android:text="车机插件" />
+
+                    <!-- 高质感主入口卡片：车机插件（L6Helper） -->
+                    <LinearLayout
                         android:id="@+id/openCarHelper"
-                        android:orientation="horizontal">
-                        <ImageView
-                            android:layout_width="23dp"
-                            android:layout_height="23dp"
-                            android:importantForAccessibility="no"
-                            android:src="@drawable/ic_terminal" />
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_featured_entry"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:foreground="?attr/selectableItemBackground"
+                        android:gravity="center_vertical"
+                        android:minHeight="94dp"
+                        android:orientation="horizontal"
+                        android:padding="16dp">
+
+                        <FrameLayout
+                            android:layout_width="46dp"
+                            android:layout_height="46dp"
+                            android:background="@drawable/bg_icon_tile_primary">
+
+                            <ImageView
+                                android:layout_width="24dp"
+                                android:layout_height="24dp"
+                                android:layout_gravity="center"
+                                android:importantForAccessibility="no"
+                                android:src="@drawable/ic_plugin" />
+                        </FrameLayout>
+
                         <LinearLayout
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
-                            android:layout_weight="1"
                             android:layout_marginStart="14dp"
+                            android:layout_marginEnd="8dp"
+                            android:layout_weight="1"
                             android:orientation="vertical">
-                            <TextView style="@style/Heading"
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:text="车机插件（L6Helper）"
+                                android:textColor="#131E32"
                                 android:textSize="16sp"
-                                android:text="车机插件（L6Helper）" />
-                            <TextView style="@style/Label"
-                                android:textSize="13sp"
-                                android:layout_marginTop="3dp"
+                                android:textStyle="bold" />
+
+                            <TextView
                                 android:id="@+id/tvHelperMenuSummary"
-                                android:text="安装与拉起车机端插件、配对及本机无线 ADB Shell" />
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:ellipsize="end"
+                                android:maxLines="2"
+                                android:text="免远程 ADB · 一键权限与快速安装"
+                                android:textColor="#556985"
+                                android:textSize="13sp" />
                         </LinearLayout>
-                        <ImageView
-                            android:layout_width="17dp"
-                            android:layout_height="17dp"
-                            android:importantForAccessibility="no"
-                            android:src="@drawable/ic_next" />
-                    </LinearLayout>
-                    <TextView style="@style/ToolGroup" android:text="应用管理" />
-                    <LinearLayout style="@style/ToolRow"
-                        android:id="@+id/openOverlay"
-                        android:orientation="horizontal">
-                        <ImageView
-                            android:layout_width="23dp"
-                            android:layout_height="23dp"
-                            android:importantForAccessibility="no"
-                            android:src="@drawable/ic_overlay" />
-                        <LinearLayout
-                            android:layout_width="0dp"
+
+                        <TextView
+                            android:id="@+id/tvHelperMenuBadge"
+                            android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:layout_marginStart="14dp"
-                            android:orientation="vertical">
-                            <TextView style="@style/Heading"
-                                android:textSize="16sp"
-                                android:text="悬浮窗权限" />
-                            <TextView style="@style/Label"
-                                android:textSize="13sp"
-                                android:layout_marginTop="3dp"
-                                android:text="复用当前车机连接，为指定应用授权" />
-                        </LinearLayout>
+                            android:layout_marginEnd="6dp"
+                            android:background="@drawable/bg_pill_neutral"
+                            android:paddingLeft="10dp"
+                            android:paddingTop="4dp"
+                            android:paddingRight="10dp"
+                            android:paddingBottom="4dp"
+                            android:text="未部署"
+                            android:textColor="#60718B"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
                         <ImageView
                             android:layout_width="17dp"
                             android:layout_height="17dp"
                             android:importantForAccessibility="no"
                             android:src="@drawable/ic_next" />
                     </LinearLayout>
-                    <TextView style="@style/ToolGroup" android:text="连接与诊断" />
-                    <TextView style="@style/ToolRow"
-                        android:id="@+id/openAdb"
-                        android:drawableStart="@drawable/ic_terminal"
-                        android:text="车机 ADB" />
-                    <View style="@style/ToolDivider" />
-                    <TextView style="@style/ToolRow"
-                        android:id="@+id/btnLocal"
-                        android:drawableStart="@drawable/ic_phone"
-                        android:text="手机无线调试" />
-                    <View style="@style/ToolDivider" />
-                    <TextView style="@style/ToolRow"
-                        android:id="@+id/openHistory"
-                        android:drawableStart="@drawable/ic_history"
-                        android:text="操作记录" />
+
+                    <TextView
+                        style="@style/ToolGroup"
+                        android:text="应用管理" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_galaxy_card"
+                        android:orientation="vertical">
+
+                        <LinearLayout
+                            android:id="@+id/openOverlay"
+                            style="@style/ToolRow"
+                            android:orientation="horizontal">
+
+                            <FrameLayout
+                                android:layout_width="42dp"
+                                android:layout_height="42dp"
+                                android:background="@drawable/bg_icon_tile_soft">
+
+                                <ImageView
+                                    android:layout_width="22dp"
+                                    android:layout_height="22dp"
+                                    android:layout_gravity="center"
+                                    android:importantForAccessibility="no"
+                                    android:src="@drawable/ic_overlay" />
+                            </FrameLayout>
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="14dp"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:text="悬浮窗权限"
+                                    android:textColor="#131E32"
+                                    android:textSize="15sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:text="选择车机应用，查看或授权悬浮窗"
+                                    android:textColor="#60718B"
+                                    android:textSize="13sp" />
+                            </LinearLayout>
+
+                            <ImageView
+                                android:layout_width="17dp"
+                                android:layout_height="17dp"
+                                android:importantForAccessibility="no"
+                                android:src="@drawable/ic_next" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <TextView
+                        style="@style/ToolGroup"
+                        android:text="连接与诊断" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_galaxy_card"
+                        android:orientation="vertical">
+
+                        <LinearLayout
+                            android:id="@+id/openTargetCar"
+                            style="@style/ToolRow"
+                            android:orientation="horizontal">
+
+                            <FrameLayout
+                                android:layout_width="42dp"
+                                android:layout_height="42dp"
+                                android:background="@drawable/bg_icon_tile_soft">
+
+                                <ImageView
+                                    android:layout_width="22dp"
+                                    android:layout_height="22dp"
+                                    android:layout_gravity="center"
+                                    android:importantForAccessibility="no"
+                                    android:src="@drawable/ic_wifi" />
+                            </FrameLayout>
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="14dp"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:text="目标车机"
+                                    android:textColor="#131E32"
+                                    android:textSize="15sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:id="@+id/tvMoreCarTargetSummary"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:ellipsize="end"
+                                    android:maxLines="1"
+                                    android:text="尚未设置车机地址"
+                                    android:textColor="#60718B"
+                                    android:textSize="13sp" />
+                            </LinearLayout>
+
+                            <ImageView
+                                android:layout_width="17dp"
+                                android:layout_height="17dp"
+                                android:importantForAccessibility="no"
+                                android:src="@drawable/ic_next" />
+                        </LinearLayout>
+
+                        <View style="@style/ToolDivider" />
+
+                        <LinearLayout
+                            android:id="@+id/openAdb"
+                            style="@style/ToolRow"
+                            android:orientation="horizontal">
+
+                            <FrameLayout
+                                android:layout_width="42dp"
+                                android:layout_height="42dp"
+                                android:background="@drawable/bg_icon_tile_soft">
+
+                                <ImageView
+                                    android:layout_width="22dp"
+                                    android:layout_height="22dp"
+                                    android:layout_gravity="center"
+                                    android:importantForAccessibility="no"
+                                    android:src="@drawable/ic_terminal" />
+                            </FrameLayout>
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="14dp"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:text="车机 ADB"
+                                    android:textColor="#131E32"
+                                    android:textSize="15sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:text="查看或开关车机无线调试状态"
+                                    android:textColor="#60718B"
+                                    android:textSize="13sp" />
+                            </LinearLayout>
+
+                            <ImageView
+                                android:layout_width="17dp"
+                                android:layout_height="17dp"
+                                android:importantForAccessibility="no"
+                                android:src="@drawable/ic_next" />
+                        </LinearLayout>
+
+                        <View style="@style/ToolDivider" />
+
+                        <LinearLayout
+                            android:id="@+id/btnLocal"
+                            style="@style/ToolRow"
+                            android:orientation="horizontal">
+
+                            <FrameLayout
+                                android:layout_width="42dp"
+                                android:layout_height="42dp"
+                                android:background="@drawable/bg_icon_tile_soft">
+
+                                <ImageView
+                                    android:layout_width="22dp"
+                                    android:layout_height="22dp"
+                                    android:layout_gravity="center"
+                                    android:importantForAccessibility="no"
+                                    android:src="@drawable/ic_phone" />
+                            </FrameLayout>
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="14dp"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:text="手机无线调试"
+                                    android:textColor="#131E32"
+                                    android:textSize="15sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:text="用于查找热点中的车机设备"
+                                    android:textColor="#60718B"
+                                    android:textSize="13sp" />
+                            </LinearLayout>
+
+                            <ImageView
+                                android:layout_width="17dp"
+                                android:layout_height="17dp"
+                                android:importantForAccessibility="no"
+                                android:src="@drawable/ic_next" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <TextView
+                        style="@style/ToolGroup"
+                        android:text="其他" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_galaxy_card"
+                        android:orientation="vertical">
+
+                        <LinearLayout
+                            android:id="@+id/openHistory"
+                            style="@style/ToolRow"
+                            android:orientation="horizontal">
+
+                            <FrameLayout
+                                android:layout_width="42dp"
+                                android:layout_height="42dp"
+                                android:background="@drawable/bg_icon_tile_soft">
+
+                                <ImageView
+                                    android:layout_width="22dp"
+                                    android:layout_height="22dp"
+                                    android:layout_gravity="center"
+                                    android:importantForAccessibility="no"
+                                    android:src="@drawable/ic_history" />
+                            </FrameLayout>
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="14dp"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:text="操作记录"
+                                    android:textColor="#131E32"
+                                    android:textSize="15sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:text="查看连接、安装与授权结果"
+                                    android:textColor="#60718B"
+                                    android:textSize="13sp" />
+                            </LinearLayout>
+
+                            <ImageView
+                                android:layout_width="17dp"
+                                android:layout_height="17dp"
+                                android:importantForAccessibility="no"
+                                android:src="@drawable/ic_next" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="24dp"
+                        android:gravity="center"
+                        android:text="L6Download 1.6.0"
+                        android:textColor="#93A2B7"
+                        android:textSize="12sp" />
                 </LinearLayout>
-                <TextView style="@style/ToolRow"
+
+                <!-- 悬浮窗 / 车机 ADB 详情页顶部车机地址卡片 -->
+                <LinearLayout
                     android:id="@+id/toolTarget"
-                    android:background="@drawable/apk_row"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:background="@drawable/bg_galaxy_card"
+                    android:clickable="true"
+                    android:focusable="true"
                     android:foreground="?attr/selectableItemBackground"
-                    android:padding="14dp"
-                    android:paddingLeft="14dp"
+                    android:gravity="center_vertical"
+                    android:minHeight="62dp"
+                    android:orientation="horizontal"
+                    android:paddingLeft="16dp"
+                    android:paddingTop="12dp"
                     android:paddingRight="14dp"
-                    android:textSize="14sp"
-                    android:textStyle="normal"
-                    android:minHeight="56dp"
-                    android:visibility="gone" />
-                <LinearLayout style="@style/Panel"
-                    android:visibility="gone"
-                    android:id="@+id/carHelperPanel">
-                    <TextView style="@style/Heading"
-                        android:text="车机插件（L6Helper）" />
-                    <TextView style="@style/Label"
-                        android:id="@+id/tvHelperPairState"
-                        android:text="当前未配对。首次使用请先通过 Telnet 安装并拉起车机插件，再输入车机屏幕 6 位配对码。" />
-                    <TextView style="@style/Label"
-                        android:textStyle="bold"
-                        android:textColor="#14283B"
-                        android:layout_marginTop="12dp"
-                        android:text="1. 配对与通道绑定（默认端口 18623）" />
-                    <LinearLayout
-                        android:orientation="horizontal"
-                        android:gravity="center_vertical"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content">
-                        <EditText style="@style/Field"
-                            android:layout_width="0dp"
-                            android:layout_weight="0.9"
-                            android:hint="18623"
-                            android:inputType="number"
-                            android:id="@+id/etHelperPort" />
-                        <EditText style="@style/Field"
-                            android:layout_width="0dp"
-                            android:layout_weight="1.3"
-                            android:layout_marginStart="8dp"
-                            android:hint="输入车机 6 位配对码"
-                            android:inputType="number"
-                            android:maxLength="6"
-                            android:id="@+id/etHelperPairCode" />
-                    </LinearLayout>
-                    <LinearLayout
-                        android:orientation="horizontal"
-                        android:gravity="center_vertical"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content">
-                        <Button style="@style/Action"
-                            android:layout_width="0dp"
-                            android:layout_weight="1"
-                            android:id="@+id/btnHelperPair"
-                            android:text="配对绑定" />
-                        <Button style="@style/Action.Soft"
-                            android:layout_width="0dp"
-                            android:layout_weight="1"
-                            android:layout_marginStart="8dp"
-                            android:id="@+id/btnHelperUnpair"
-                            android:text="解除配对" />
-                    </LinearLayout>
-                    <Button style="@style/Action.Soft"
-                        android:id="@+id/btnUseCarHelperChannel"
-                        android:text="切换首页为「车机插件（推荐）」通道" />
+                    android:paddingBottom="12dp"
+                    android:visibility="gone">
 
-                    <TextView style="@style/Label"
-                        android:textStyle="bold"
-                        android:textColor="#14283B"
-                        android:layout_marginTop="16dp"
-                        android:text="2. 车机本机无线 ADB Shell 状态" />
-                    <TextView style="@style/Label"
-                        android:textIsSelectable="true"
-                        android:id="@+id/tvHelperStatus"
-                        android:text="车机插件状态：未查询（请先配对绑定）" />
                     <LinearLayout
-                        android:orientation="horizontal"
-                        android:gravity="center_vertical"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content">
-                        <Button style="@style/Action.Soft"
-                            android:layout_width="0dp"
-                            android:layout_weight="1"
-                            android:id="@+id/btnHelperRefreshStatus"
-                            android:text="刷新状态" />
-                        <Button style="@style/Action.Soft"
-                            android:layout_width="0dp"
-                            android:layout_weight="1.2"
-                            android:layout_marginStart="8dp"
-                            android:id="@+id/btnHelperEnsureAdb"
-                            android:text="初始化/刷新 ADB Shell" />
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="当前车机"
+                            android:textColor="#71829B"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:id="@+id/tvToolTargetHost"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:text="前往首页选择车机"
+                            android:textColor="#131E32"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
                     </LinearLayout>
 
-                    <TextView style="@style/Label"
-                        android:textStyle="bold"
-                        android:textColor="#14283B"
-                        android:layout_marginTop="16dp"
-                        android:text="3. 首次部署与拉起（走 Telnet+HTTP 通道）" />
-                    <TextView style="@style/Label"
-                        android:id="@+id/tvPluginApkInfo"
-                        android:text="尚未选择车机插件 APK（安装前自动核对包名 com.flymeauto.carhelper）" />
-                    <LinearLayout
-                        android:orientation="horizontal"
-                        android:gravity="center_vertical"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content">
-                        <Button style="@style/Action.Soft"
-                            android:layout_width="0dp"
-                            android:layout_weight="1"
-                            android:id="@+id/btnPickPluginApk"
-                            android:text="选择插件 APK" />
-                        <Button style="@style/Action.Soft"
-                            android:layout_width="0dp"
-                            android:layout_weight="1"
-                            android:layout_marginStart="8dp"
-                            android:id="@+id/btnInstallPluginApk"
-                            android:text="Telnet 安装插件" />
-                    </LinearLayout>
-                    <Button style="@style/Action.Soft"
-                        android:id="@+id/btnLaunchPluginOnCar"
-                        android:text="一键拉起车机插件界面" />
+                    <ImageView
+                        android:layout_width="17dp"
+                        android:layout_height="17dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_next" />
                 </LinearLayout>
-                <LinearLayout style="@style/Panel"
-                    android:visibility="gone"
-                    android:id="@+id/overlayPanel">
-                    <TextView style="@style/Heading"
-                        android:text="悬浮窗权限" />
-                    <TextView style="@style/Label"
+
+                <!-- 2. 独立二级详情页：车机插件（L6Helper） -->
+                <LinearLayout
+                    android:id="@+id/carHelperPanel"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <!-- 卡片 A：顶部状态总览卡 -->
+                    <LinearLayout
+                        android:id="@+id/helperOverviewCard"
+                        style="@style/GalaxyCard"
+                        android:layout_marginTop="2dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="L6Helper"
+                                android:textColor="#131E32"
+                                android:textSize="18sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/tvHelperDetailBadge"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:background="@drawable/bg_pill_neutral"
+                                android:paddingLeft="11dp"
+                                android:paddingTop="4dp"
+                                android:paddingRight="11dp"
+                                android:paddingBottom="4dp"
+                                android:text="未部署"
+                                android:textColor="#60718B"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/rowHelperAddress"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="14dp"
+                            android:background="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:minHeight="42dp"
+                            android:orientation="horizontal"
+                            android:paddingTop="4dp"
+                            android:paddingBottom="4dp">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="车机地址"
+                                android:textColor="#71829B"
+                                android:textSize="14sp" />
+
+                            <TextView
+                                android:id="@+id/tvHelperAddressValue"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="12dp"
+                                android:layout_marginEnd="6dp"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:gravity="end"
+                                android:maxLines="1"
+                                android:text="未设置，点击前往选择"
+                                android:textColor="#131E32"
+                                android:textSize="14sp" />
+
+                            <ImageView
+                                android:layout_width="15dp"
+                                android:layout_height="15dp"
+                                android:importantForAccessibility="no"
+                                android:src="@drawable/ic_next" />
+                        </LinearLayout>
+
+                        <View style="@style/CardDivider" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:minHeight="42dp"
+                            android:orientation="horizontal"
+                            android:paddingTop="4dp"
+                            android:paddingBottom="4dp">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="本机无线 ADB"
+                                android:textColor="#71829B"
+                                android:textSize="14sp" />
+
+                            <TextView
+                                android:id="@+id/tvHelperAdbValue"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="12dp"
+                                android:layout_weight="1"
+                                android:gravity="end"
+                                android:text="配对后自动启用"
+                                android:textColor="#5C6F88"
+                                android:textSize="14sp" />
+                        </LinearLayout>
+
+                        <View style="@style/CardDivider" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:minHeight="42dp"
+                            android:orientation="horizontal"
+                            android:paddingTop="4dp"
+                            android:paddingBottom="4dp">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="插件版本"
+                                android:textColor="#71829B"
+                                android:textSize="14sp" />
+
+                            <TextView
+                                android:id="@+id/tvHelperVersionValue"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="12dp"
+                                android:layout_weight="1"
+                                android:gravity="end"
+                                android:text="内置 L6Helper"
+                                android:textColor="#131E32"
+                                android:textSize="14sp" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/tvHelperUpgradeNotice"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:background="@drawable/bg_notice_soft"
+                            android:paddingLeft="12dp"
+                            android:paddingTop="8dp"
+                            android:paddingRight="12dp"
+                            android:paddingBottom="8dp"
+                            android:text="发现新版内置插件"
+                            android:textColor="#215BD7"
+                            android:textSize="13sp"
+                            android:visibility="gone" />
+                    </LinearLayout>
+
+                    <!-- 卡片 B：核心操作卡（状态驱动渐进式引导，单视图最多 1 个主蓝按钮） -->
+                    <LinearLayout
+                        android:id="@+id/helperActionCard"
+                        style="@style/GalaxyCard"
+                        android:layout_marginTop="14dp">
+
+                        <!-- 分步进度提示条 -->
+                        <TextView
+                            android:id="@+id/tvHelperDeployProgress"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="12dp"
+                            android:background="@drawable/bg_notice_soft"
+                            android:lineSpacingExtra="2dp"
+                            android:paddingLeft="12dp"
+                            android:paddingTop="10dp"
+                            android:paddingRight="12dp"
+                            android:paddingBottom="10dp"
+                            android:textColor="#215BD7"
+                            android:textSize="13sp"
+                            android:visibility="gone" />
+
+                        <!-- 状态 1：一键部署引导 -->
+                        <LinearLayout
+                            android:id="@+id/helperStepDeploy"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:text="第 1 步 · 一键部署插件"
+                                android:textColor="#131E32"
+                                android:textSize="16sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/tvHelperDeployHint"
+                                style="@style/Label"
+                                android:layout_marginTop="6dp"
+                                android:text="已内置 L6Helper 插件，点击后自动安装到车机并在车机屏幕上打开配对界面。" />
+
+                            <Button
+                                android:id="@+id/btnOneClickDeploy"
+                                style="@style/Action"
+                                android:layout_marginTop="14dp"
+                                android:text="一键部署车机插件" />
+
+                            <Button
+                                android:id="@+id/btnGoToPairStep"
+                                style="@style/Action.TextLink"
+                                android:layout_gravity="center_horizontal"
+                                android:layout_marginTop="4dp"
+                                android:text="已在车机安装？直接去配对 ›" />
+                        </LinearLayout>
+
+                        <!-- 状态 2：6 位码配对输入 -->
+                        <LinearLayout
+                            android:id="@+id/helperStepPair"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical"
+                            android:visibility="gone">
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:text="第 2 步 · 输入 6 位配对码"
+                                android:textColor="#131E32"
+                                android:textSize="16sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                style="@style/Label"
+                                android:layout_marginTop="6dp"
+                                android:text="请查看车机屏幕上显示的 6 位数字配对码。" />
+
+                            <EditText
+                                android:id="@+id/etHelperPairCode"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="14dp"
+                                android:background="@drawable/bg_pair_code_input"
+                                android:gravity="center"
+                                android:hint="输入 6 位配对码"
+                                android:inputType="number"
+                                android:letterSpacing="0.22"
+                                android:maxLength="6"
+                                android:minHeight="58dp"
+                                android:paddingLeft="16dp"
+                                android:paddingRight="16dp"
+                                android:singleLine="true"
+                                android:textColor="#131E32"
+                                android:textColorHint="#94A3B8"
+                                android:textSize="22sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnHelperPair"
+                                style="@style/Action"
+                                android:layout_marginTop="14dp"
+                                android:text="配对连接" />
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:gravity="center"
+                                android:orientation="horizontal">
+
+                                <Button
+                                    android:id="@+id/btnBackToDeployStep"
+                                    style="@style/Action.TextLink"
+                                    android:text="一键部署插件" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:paddingLeft="6dp"
+                                    android:paddingRight="6dp"
+                                    android:text="·"
+                                    android:textColor="#B4C0D2" />
+
+                                <Button
+                                    android:id="@+id/btnLaunchPluginFromPair"
+                                    style="@style/Action.TextLink"
+                                    android:text="打开车机端界面" />
+                            </LinearLayout>
+                        </LinearLayout>
+
+                        <!-- 状态 3：已配对连接后的精简快捷操作 -->
+                        <LinearLayout
+                            android:id="@+id/helperStepConnected"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical"
+                            android:visibility="gone">
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginBottom="6dp"
+                                android:text="快捷操作"
+                                android:textColor="#131E32"
+                                android:textSize="16sp"
+                                android:textStyle="bold" />
+
+                            <!-- 1. 设为首页默认通道 -->
+                            <LinearLayout
+                                android:id="@+id/rowDefaultChannel"
+                                style="@style/CardActionRow">
+
+                                <LinearLayout
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginEnd="12dp"
+                                    android:layout_weight="1"
+                                    android:orientation="vertical">
+
+                                    <TextView
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:text="设为首页默认通道"
+                                        android:textColor="#131E32"
+                                        android:textSize="15sp"
+                                        android:textStyle="bold" />
+
+                                    <TextView
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="2dp"
+                                        android:text="首页安装与悬浮窗将优先走车机插件"
+                                        android:textColor="#60718B"
+                                        android:textSize="12sp" />
+                                </LinearLayout>
+
+                                <androidx.appcompat.widget.SwitchCompat
+                                    android:id="@+id/swDefaultCarHelper"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content" />
+                            </LinearLayout>
+
+                            <View style="@style/CardDivider" />
+
+                            <!-- 2. 管理车机悬浮窗权限 -->
+                            <LinearLayout
+                                android:id="@+id/rowOpenOverlayFromHelper"
+                                style="@style/CardActionRow">
+
+                                <LinearLayout
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:orientation="vertical">
+
+                                    <TextView
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:text="管理车机悬浮窗权限"
+                                        android:textColor="#131E32"
+                                        android:textSize="15sp"
+                                        android:textStyle="bold" />
+
+                                    <TextView
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="2dp"
+                                        android:text="查看第三方应用并一键开关权限"
+                                        android:textColor="#60718B"
+                                        android:textSize="12sp" />
+                                </LinearLayout>
+
+                                <ImageView
+                                    android:layout_width="17dp"
+                                    android:layout_height="17dp"
+                                    android:importantForAccessibility="no"
+                                    android:src="@drawable/ic_next" />
+                            </LinearLayout>
+
+                            <View style="@style/CardDivider" />
+
+                            <!-- 3. 初始化 / 刷新本机无线 ADB -->
+                            <LinearLayout
+                                android:id="@+id/rowEnsureAdbFromHelper"
+                                style="@style/CardActionRow">
+
+                                <LinearLayout
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:orientation="vertical">
+
+                                    <TextView
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:text="初始化 / 刷新本机无线 ADB"
+                                        android:textColor="#131E32"
+                                        android:textSize="15sp"
+                                        android:textStyle="bold" />
+
+                                    <TextView
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="2dp"
+                                        android:text="无线 ADB 未就绪时可点此重新连接"
+                                        android:textColor="#60718B"
+                                        android:textSize="12sp" />
+                                </LinearLayout>
+
+                                <ImageView
+                                    android:layout_width="17dp"
+                                    android:layout_height="17dp"
+                                    android:importantForAccessibility="no"
+                                    android:src="@drawable/ic_next" />
+                            </LinearLayout>
+
+                            <View style="@style/CardDivider" />
+
+                            <!-- 4. 一键升级 / 重新部署车机插件 -->
+                            <LinearLayout
+                                android:id="@+id/rowDeployFromConnected"
+                                style="@style/CardActionRow">
+
+                                <LinearLayout
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginEnd="8dp"
+                                    android:layout_weight="1"
+                                    android:orientation="vertical">
+
+                                    <TextView
+                                        android:id="@+id/tvConnectedDeployTitle"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:text="重新部署车机插件"
+                                        android:textColor="#131E32"
+                                        android:textSize="15sp"
+                                        android:textStyle="bold" />
+
+                                    <TextView
+                                        android:id="@+id/tvConnectedDeploySub"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="2dp"
+                                        android:text="推送最新内置插件至车机"
+                                        android:textColor="#60718B"
+                                        android:textSize="12sp" />
+                                </LinearLayout>
+
+                                <TextView
+                                    android:id="@+id/tvConnectedUpgradeBadge"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginEnd="6dp"
+                                    android:background="@drawable/bg_pill_paired"
+                                    android:paddingLeft="8dp"
+                                    android:paddingTop="3dp"
+                                    android:paddingRight="8dp"
+                                    android:paddingBottom="3dp"
+                                    android:text="可升级"
+                                    android:textColor="#215BD7"
+                                    android:textSize="11sp"
+                                    android:textStyle="bold"
+                                    android:visibility="gone" />
+
+                                <ImageView
+                                    android:layout_width="17dp"
+                                    android:layout_height="17dp"
+                                    android:importantForAccessibility="no"
+                                    android:src="@drawable/ic_next" />
+                            </LinearLayout>
+
+                            <View style="@style/CardDivider" />
+
+                            <!-- 5. 打开车机端界面 -->
+                            <LinearLayout
+                                android:id="@+id/rowLaunchFromConnected"
+                                style="@style/CardActionRow">
+
+                                <LinearLayout
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:orientation="vertical">
+
+                                    <TextView
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:text="打开车机端界面"
+                                        android:textColor="#131E32"
+                                        android:textSize="15sp"
+                                        android:textStyle="bold" />
+
+                                    <TextView
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="2dp"
+                                        android:text="在车机屏幕上唤起 L6Helper 主界面"
+                                        android:textColor="#60718B"
+                                        android:textSize="12sp" />
+                                </LinearLayout>
+
+                                <ImageView
+                                    android:layout_width="17dp"
+                                    android:layout_height="17dp"
+                                    android:importantForAccessibility="no"
+                                    android:src="@drawable/ic_next" />
+                            </LinearLayout>
+
+                            <View style="@style/CardDivider" />
+
+                            <Button
+                                android:id="@+id/btnHelperUnpair"
+                                style="@style/Action.DangerText"
+                                android:layout_marginTop="4dp"
+                                android:text="解除配对" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <!-- 卡片 C：底部可折叠高级设置（默认折叠） -->
+                    <LinearLayout
+                        android:id="@+id/helperAdvancedCard"
+                        style="@style/GalaxyCard"
+                        android:layout_marginTop="14dp"
+                        android:paddingTop="10dp"
+                        android:paddingBottom="10dp">
+
+                        <LinearLayout
+                            android:id="@+id/toggleHelperAdvanced"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:background="?attr/selectableItemBackground"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:minHeight="48dp"
+                            android:orientation="horizontal">
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:text="高级设置"
+                                    android:textColor="#131E32"
+                                    android:textSize="15sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:id="@+id/tvHelperAdvancedSummary"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:text="默认端口 18623 · 导入外部插件包"
+                                    android:textColor="#71829B"
+                                    android:textSize="12sp" />
+                            </LinearLayout>
+
+                            <ImageView
+                                android:id="@+id/ivHelperAdvancedArrow"
+                                android:layout_width="17dp"
+                                android:layout_height="17dp"
+                                android:importantForAccessibility="no"
+                                android:src="@drawable/ic_next" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/layoutHelperAdvancedBody"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical"
+                            android:paddingTop="8dp"
+                            android:paddingBottom="6dp"
+                            android:visibility="gone">
+
+                            <View style="@style/CardDivider" />
+
+                            <TextView
+                                style="@style/Label"
+                                android:layout_marginTop="12dp"
+                                android:text="插件服务端口（默认 18623）" />
+
+                            <EditText
+                                android:id="@+id/etHelperPort"
+                                style="@style/Field"
+                                android:hint="18623"
+                                android:inputType="number" />
+
+                            <View
+                                style="@style/CardDivider"
+                                android:layout_marginTop="14dp" />
+
+                            <TextView
+                                style="@style/Label"
+                                android:layout_marginTop="12dp"
+                                android:text="导入外部插件包（仅调试兜底使用）" />
+
+                            <TextView
+                                android:id="@+id/tvPluginApkInfo"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:text="日常直接使用内置插件即可，无需手动选择。"
+                                android:textColor="#71829B"
+                                android:textSize="12sp" />
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:orientation="horizontal">
+
+                                <Button
+                                    android:id="@+id/btnPickPluginApk"
+                                    style="@style/Action.Soft"
+                                    android:layout_width="0dp"
+                                    android:layout_weight="1"
+                                    android:minHeight="46dp"
+                                    android:text="导入外部插件包" />
+
+                                <Button
+                                    android:id="@+id/btnInstallExternalPlugin"
+                                    style="@style/Action.Soft"
+                                    android:layout_width="0dp"
+                                    android:layout_marginStart="8dp"
+                                    android:layout_weight="1"
+                                    android:minHeight="46dp"
+                                    android:text="部署所选包"
+                                    android:visibility="gone" />
+                            </LinearLayout>
+                        </LinearLayout>
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- 3. 悬浮窗权限详情页 -->
+                <LinearLayout
+                    android:id="@+id/overlayPanel"
+                    style="@style/Panel"
+                    android:layout_marginTop="14dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        style="@style/Heading"
+                        android:text="悬浮窗权限管理" />
+
+                    <TextView
                         android:id="@+id/overlayChannel"
-                        android:text="从车机已安装的应用中选择一个，确认后授权。当前复用首页 Telnet 通道（端口 23），无需开启 ADB。" />
-                    <Button style="@style/Action"
+                        style="@style/Label"
+                        android:text="选择车机已安装的应用，一键查看或切换悬浮窗权限。" />
+
+                    <Button
                         android:id="@+id/btnOverlay"
+                        style="@style/Action"
+                        android:layout_marginTop="14dp"
                         android:text="选择车机应用" />
-                    <TextView style="@style/Label"
-                        android:textIsSelectable="true"
+
+                    <Button
+                        android:id="@+id/btnSwitchOverlayToHelper"
+                        style="@style/Action.TextLink"
+                        android:layout_gravity="center_horizontal"
+                        android:layout_marginTop="2dp"
+                        android:text="切换为车机插件通道 ›"
+                        android:visibility="gone" />
+
+                    <TextView
                         android:id="@+id/overlayResult"
-                        android:text="仅处理用户 0，不会重启应用。" />
+                        style="@style/Label"
+                        android:layout_marginTop="10dp"
+                        android:text="仅处理用户 0，不会重启应用。"
+                        android:textIsSelectable="true" />
                 </LinearLayout>
-                <LinearLayout style="@style/Panel"
-                    android:visibility="gone"
-                    android:id="@+id/layoutAdbControl">
-                    <TextView style="@style/Heading"
-                        android:text="车机 ADB" />
-                    <TextView style="@style/Label"
+
+                <!-- 4. 车机 ADB 详情页 -->
+                <LinearLayout
+                    android:id="@+id/layoutAdbControl"
+                    style="@style/Panel"
+                    android:layout_marginTop="14dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        style="@style/Heading"
+                        android:text="车机 ADB 状态" />
+
+                    <TextView
                         android:id="@+id/tvAdbStatus"
-                        android:text="使用首页 Telnet 端口控制车机 ADB。首页选择 ADB 时使用 Telnet 默认端口 23。" />
-                    <Button style="@style/Action.Soft"
+                        style="@style/Label"
+                        android:text="通过车机 Telnet 端口查询或控制传统无线 ADB。" />
+
+                    <Button
                         android:id="@+id/btnQueryAdb"
+                        style="@style/Action"
+                        android:layout_marginTop="14dp"
                         android:text="查询 ADB 状态" />
+
                     <LinearLayout
-                        android:orientation="horizontal"
-                        android:gravity="center_vertical"
                         android:layout_width="match_parent"
-                        android:layout_height="wrap_content">
-                        <Button style="@style/Action.Soft"
-                            android:layout_width="0dp"
-                            android:layout_weight="1"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <Button
                             android:id="@+id/btnEnableAdb"
-                            android:text="开启 ADB" />
-                        <Button style="@style/Action.Soft"
+                            style="@style/Action.Soft"
                             android:layout_width="0dp"
                             android:layout_weight="1"
-                            android:layout_marginStart="8dp"
+                            android:text="开启 ADB" />
+
+                        <Button
                             android:id="@+id/btnDisableAdb"
+                            style="@style/Action.Soft"
+                            android:layout_width="0dp"
+                            android:layout_marginStart="10dp"
+                            android:layout_weight="1"
                             android:text="关闭 ADB" />
                     </LinearLayout>
                 </LinearLayout>
             </LinearLayout>
-            <Button style="@style/Action.Soft"
-                android:visibility="gone"
-                android:id="@+id/cancelTask"
-                android:text="取消当前任务" />
 
+            <Button
+                android:id="@+id/cancelTask"
+                style="@style/Action.Soft"
+                android:layout_marginTop="14dp"
+                android:text="取消当前任务"
+                android:visibility="gone" />
         </LinearLayout>
     </androidx.core.widget.NestedScrollView>
+
+    <!-- 首页底部固定操作区 -->
     <LinearLayout
+        android:id="@+id/installFooter"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:background="#FFFFFF"
         android:orientation="vertical"
-        android:paddingBottom="12dp"
-        android:id="@+id/installFooter">
-        <Button style="@style/Action"
-            android:textSize="17sp"
-            android:minHeight="66dp"
+        android:paddingLeft="18dp"
+        android:paddingTop="8dp"
+        android:paddingRight="18dp"
+        android:paddingBottom="14dp">
+
+        <Button
             android:id="@+id/btnInstall"
+            style="@style/Action"
+            android:layout_marginTop="0dp"
+            android:minHeight="58dp"
             android:text="推送并安装"
-            app:icon="@drawable/ic_upload"
+            android:textSize="17sp"
             app:cornerRadius="18dp"
+            app:icon="@drawable/ic_upload"
             app:iconGravity="textStart" />
+
         <TextView
+            android:id="@+id/feedback"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="请在驻车状态下操作"
-            android:textSize="12sp"
-            android:textColor="#64748B"
+            android:layout_marginTop="6dp"
+            android:accessibilityLiveRegion="polite"
+            android:ellipsize="end"
             android:gravity="center"
             android:maxLines="2"
-            android:ellipsize="end"
-            android:accessibilityLiveRegion="polite"
-            android:layout_marginTop="4dp"
-            android:id="@+id/feedback" />
+            android:text="请在驻车状态下操作"
+            android:textColor="#64748B"
+            android:textSize="12sp" />
     </LinearLayout>
 </LinearLayout>

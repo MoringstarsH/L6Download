@@ -8,6 +8,8 @@ import okio.ForwardingSource
 import okio.Source
 import okio.source
 import java.io.Closeable
+import java.io.File
+import java.io.FileInputStream
 import java.io.InputStream
 import java.security.MessageDigest
 import java.util.UUID
@@ -49,7 +51,8 @@ data class InstallConfig(
     val cleanupAfterInstall: Boolean,
     val preferredIface: String? = null,
     val phoneIpManuallyEdited: Boolean = false,
-    val helperToken: String? = null
+    val helperToken: String? = null,
+    val apkFile: File? = null
 )
 
 data class InstallExecutionResult(
@@ -140,8 +143,11 @@ class CarInstallerEngine internal constructor(
         onSecretUnregistered: (String) -> Unit = {}
     ) : this(
         openApkStream = { cfg ->
-            val uri = cfg.apkUri ?: throw IllegalStateException("未选择本地 APK 文件")
-            context.contentResolver.openInputStream(uri)
+            when {
+                cfg.apkFile != null -> FileInputStream(cfg.apkFile)
+                cfg.apkUri != null -> context.contentResolver.openInputStream(cfg.apkUri)
+                else -> throw IllegalStateException("未选择本地 APK 文件")
+            }
         },
         adbFactory = { host, port, logger ->
             val keyPair = AdbIdentityStore.loadOrGenerateCarAdbKeyPair(context, logger)
@@ -149,11 +155,9 @@ class CarInstallerEngine internal constructor(
         },
         telnetFactory = { host, port -> TelnetClient(host, port) },
         httpServerFactory = { cfg, bindHost, allowedRemoteHost, logger, onError ->
-            val uri = cfg.apkUri ?: throw IllegalStateException("未选择本地 APK 文件")
-            RealHttpServerHandle(
-                LocalApkHttpServer(
-                    context = context,
-                    apkUri = uri,
+            val server = when {
+                cfg.apkFile != null -> LocalApkHttpServer(
+                    openApkStream = { FileInputStream(cfg.apkFile) },
                     apkSize = cfg.apkSize,
                     port = cfg.httpPort,
                     bindHost = bindHost,
@@ -162,7 +166,20 @@ class CarInstallerEngine internal constructor(
                     log = logger,
                     onTargetTransferError = onError
                 )
-            )
+                cfg.apkUri != null -> LocalApkHttpServer(
+                    context = context,
+                    apkUri = cfg.apkUri,
+                    apkSize = cfg.apkSize,
+                    port = cfg.httpPort,
+                    bindHost = bindHost,
+                    allowedRemoteHost = allowedRemoteHost,
+                    allowSameIpv6Prefix64 = true,
+                    log = logger,
+                    onTargetTransferError = onError
+                )
+                else -> throw IllegalStateException("未选择本地 APK 文件")
+            }
+            RealHttpServerHandle(server)
         },
         localIpResolver = { targetHost, preferredIface ->
             LocalApkHttpServer.detectLocalIpForTarget(

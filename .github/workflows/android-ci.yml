@@ -21,10 +21,23 @@ jobs:
           java-version: '17'
           cache: gradle
       - run: chmod +x gradlew
-      - run: ./gradlew :app:testDebugUnitTest :car-helper:testDebugUnitTest :app:assembleDebug :car-helper:assembleDebug --stacktrace
+      - name: Verify zero disallowed naming hits
+        run: |
+          if grep -rnwi "evcc" app/ car-helper/; then
+            echo "Disallowed identifier found in app/ or car-helper/"
+            exit 1
+          fi
+      - name: Run unit tests and standalone :app:assembleDebug (auto-embeds :car-helper APK)
+        run: ./gradlew :app:testDebugUnitTest :car-helper:testDebugUnitTest :app:assembleDebug --stacktrace
+      - name: Verify dual-module assemble command and embedded L6Helper APK
+        run: |
+          ./gradlew :app:assembleDebug :car-helper:assembleDebug --stacktrace
+          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -q "assets/embedded/l6helper.apk"
+          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -q "assets/embedded/l6helper-meta.json"
+          unzip -p app/build/outputs/apk/debug/app-debug.apk assets/embedded/l6helper-meta.json
       - uses: actions/upload-artifact@v4
         with:
-          name: L6Download-v1.5.1-debug-apk
+          name: L6Download-v1.6.0-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

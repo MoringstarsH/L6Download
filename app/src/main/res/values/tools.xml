@@ -1,29 +1,56 @@
 <resources>
     <style name="ToolGroup" parent="Label">
         <item name="android:textStyle">bold</item>
-        <item name="android:textColor">#60718B</item>
-        <item name="android:layout_marginTop">22dp</item>
-        <item name="android:layout_marginBottom">6dp</item>
+        <item name="android:textColor">#71829B</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:layout_marginTop">20dp</item>
+        <item name="android:layout_marginBottom">8dp</item>
+        <item name="android:paddingStart">2dp</item>
     </style>
+
     <style name="ToolRow">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
-        <item name="android:minHeight">76dp</item>
+        <item name="android:minHeight">68dp</item>
         <item name="android:gravity">center_vertical</item>
-        <item name="android:paddingLeft">5dp</item>
-        <item name="android:paddingRight">5dp</item>
+        <item name="android:paddingLeft">14dp</item>
+        <item name="android:paddingRight">14dp</item>
+        <item name="android:paddingTop">12dp</item>
+        <item name="android:paddingBottom">12dp</item>
         <item name="android:background">?attr/selectableItemBackground</item>
+        <item name="android:clickable">true</item>
         <item name="android:focusable">true</item>
-        <item name="android:textColor">#14283B</item>
+        <item name="android:textColor">#131E32</item>
         <item name="android:textStyle">bold</item>
-        <item name="android:textSize">16sp</item>
+        <item name="android:textSize">15sp</item>
         <item name="android:drawablePadding">14dp</item>
         <item name="android:drawableEnd">@drawable/ic_next</item>
     </style>
+
+    <style name="CardActionRow">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:orientation">horizontal</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:minHeight">58dp</item>
+        <item name="android:paddingTop">10dp</item>
+        <item name="android:paddingBottom">10dp</item>
+        <item name="android:background">?attr/selectableItemBackground</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+    </style>
+
+    <style name="CardDivider">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">1dp</item>
+        <item name="android:background">#EDF1F6</item>
+    </style>
+
     <style name="ToolDivider">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">1dp</item>
-        <item name="android:layout_marginStart">42dp</item>
-        <item name="android:background">#E6EBF3</item>
+        <item name="android:layout_marginStart">70dp</item>
+        <item name="android:layout_marginEnd">14dp</item>
+        <item name="android:background">#EDF1F6</item>
     </style>
 </resources>
