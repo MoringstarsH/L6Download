@@ -41,6 +41,7 @@ internal class OverlayController(
         action: (OverlayAccess, TaskExecutionContext) -> OverlayScreen
     ) {
         coordinator.launchExclusive("$title…", cancellable = !writing) { ctx ->
+            var sessionAccess: OverlayAccess? = null
             screen.value = OverlayScreen.Message("$title…")
             try {
                 val adbKey = if (target.mode == ConnectionMode.ADB) {
@@ -87,6 +88,7 @@ internal class OverlayController(
                         }
                     }
                 }
+                sessionAccess = access
                 val next = action(access, ctx)
                 if (next is OverlayScreen.Message) ctx.log("[悬浮窗] " + next.text)
                 screen.value = next
@@ -95,7 +97,8 @@ internal class OverlayController(
                 throw e
             } catch (e: Exception) {
                 val prefix = when {
-                    writing -> "结果未确认，请重新查询。"
+                    sessionAccess?.writeAttempted == true -> "结果未确认，请重新查询。"
+                    writing -> "授权前检查失败，未执行写入。"
                     target.mode == ConnectionMode.ADB -> "请检查车机 ADB 连接和授权。"
                     else -> "请检查车机 Telnet 连接。"
                 }

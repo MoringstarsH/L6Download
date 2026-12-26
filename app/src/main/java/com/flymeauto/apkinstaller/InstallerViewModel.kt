@@ -41,7 +41,7 @@ data class InstallerUiState(
     val selectedTargetIface: String? = null,
     val selectedTargetIp: String? = null,
     val scanDialogEvent: ScanDialogEvent? = null,
-    val adbStatusText: String = "车机 ADB 状态：未查询（走 Telnet 23 端口控制）"
+    val adbStatusText: String = "车机 ADB 状态：未查询"
 )
 
 /**
@@ -341,9 +341,10 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
 
-    fun startQueryCarAdbStatus(carIp: String) {
+    fun startQueryCarAdbStatus(carIp: String, telnetPort: Int) {
         coordinator.launchExclusive("正在查询车机 ADB 状态...", cancellable = true) { ctx ->
             val manager = CarAdbControlManager(
+                telnetPort = telnetPort,
                 telnetFactory = { host, port ->
                     TelnetClient(host, port, connectTimeoutMs = 8_000).also { ctx.registerResource(it) }
                 }
@@ -352,15 +353,16 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                 val status = manager.queryStatus(carIp, ctx.log)
                 coordinator.updateAdbStatusText("车机 ADB 状态：${status.toDisplaySummary()}")
             } catch (e: Throwable) {
-                coordinator.updateAdbStatusText("车机 ADB 状态：❌ 查询失败（请确认 Telnet 23 可达）")
+                coordinator.updateAdbStatusText("车机 ADB 状态：❌ 查询失败（请确认 Telnet $telnetPort 可达）")
                 throw e
             }
         }
     }
 
-    fun startEnableCarAdb(carIp: String) {
+    fun startEnableCarAdb(carIp: String, telnetPort: Int) {
         coordinator.launchExclusive("正在开启车机无线 ADB...", cancellable = true) { ctx ->
             val manager = CarAdbControlManager(
+                telnetPort = telnetPort,
                 telnetFactory = { host, port ->
                     TelnetClient(host, port, connectTimeoutMs = 8_000).also { ctx.registerResource(it) }
                 }
@@ -369,15 +371,16 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                 val status = manager.enableAdb(carIp, ctx.log)
                 coordinator.updateAdbStatusText("车机 ADB 状态：${status.toDisplaySummary()}")
             } catch (e: Throwable) {
-                coordinator.updateAdbStatusText("车机 ADB 状态：❌ 开启失败（请确认 Telnet 23 可达）")
+                coordinator.updateAdbStatusText("车机 ADB 状态：❌ 开启失败（请确认 Telnet $telnetPort 可达）")
                 throw e
             }
         }
     }
 
-    fun startDisableCarAdb(carIp: String) {
+    fun startDisableCarAdb(carIp: String, telnetPort: Int) {
         coordinator.launchExclusive("正在关闭车机 ADB...", cancellable = true) { ctx ->
             val manager = CarAdbControlManager(
+                telnetPort = telnetPort,
                 telnetFactory = { host, port ->
                     TelnetClient(host, port, connectTimeoutMs = 8_000).also { ctx.registerResource(it) }
                 }
@@ -386,7 +389,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                 val status = manager.disableAdb(carIp, ctx.log)
                 coordinator.updateAdbStatusText("车机 ADB 状态：${status.toDisplaySummary()}")
             } catch (e: Throwable) {
-                coordinator.updateAdbStatusText("车机 ADB 状态：❌ 关闭失败（请确认 Telnet 23 可达）")
+                coordinator.updateAdbStatusText("车机 ADB 状态：❌ 关闭失败（请确认 Telnet $telnetPort 可达）")
                 throw e
             }
         }

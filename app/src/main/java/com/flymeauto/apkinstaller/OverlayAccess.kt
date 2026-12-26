@@ -134,6 +134,9 @@ internal class OverlayAccess(private val connect: () -> OverlaySession) {
 
     fun preview(app: InstalledPackage) = checkedSession().use { inspect(it, app) }
 
+    var writeAttempted = false
+        private set
+
     fun grant(before: OverlaySnapshot, log: (String) -> Unit): String {
         val name = before.app.name
         checkedSession().use { session ->
@@ -141,6 +144,7 @@ internal class OverlayAccess(private val connect: () -> OverlaySession) {
             check(before.mode != "allow") { "已允许，无需重复操作" }
             check(session.read("am get-current-user").trim() == "0") { "用户已切换，未执行" }
             log("$name · 修改前 " + before.mode)
+            writeAttempted = true
             val reply = session.read("appops set --user 0 $name SYSTEM_ALERT_WINDOW allow")
             check(reply.isBlank()) { "写入返回异常，请重新查询" }
         }

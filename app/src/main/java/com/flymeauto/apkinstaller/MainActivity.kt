@@ -803,11 +803,17 @@ class MainActivity : AppCompatActivity() {
             viewModel.coordinator.appendLog("[错误] 未指定目标车机地址，请先输入或点击「查找热点设备」选择设备。")
             return
         }
+        val portText = if (rbTelnet.isChecked) etCarPort.text.toString().trim() else ""
+        val telnetPort = portText.ifEmpty { CarAdbControlManager.DEFAULT_TELNET_PORT.toString() }.toIntOrNull()
+        if (telnetPort == null || telnetPort !in 1..65535) {
+            viewModel.coordinator.appendLog("[错误] 请在首页填写有效的 Telnet 端口（1–65535）。")
+            return
+        }
         savePrefs()
         when (action) {
-            "query" -> viewModel.startQueryCarAdbStatus(carIp)
-            "enable" -> viewModel.startEnableCarAdb(carIp)
-            "disable" -> viewModel.startDisableCarAdb(carIp)
+            "query" -> viewModel.startQueryCarAdbStatus(carIp, telnetPort)
+            "enable" -> viewModel.startEnableCarAdb(carIp, telnetPort)
+            "disable" -> viewModel.startDisableCarAdb(carIp, telnetPort)
         }
     }
 
