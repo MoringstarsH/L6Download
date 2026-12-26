@@ -408,7 +408,7 @@
                             <TextView style="@style/Label"
                                 android:textSize="13sp"
                                 android:layout_marginTop="3dp"
-                                android:text="需要已授权的车机 ADB 连接" />
+                                android:text="复用当前车机连接，为指定应用授权" />
                         </LinearLayout>
                         <ImageView
                             android:layout_width="17dp"
@@ -449,14 +449,8 @@
                     <TextView style="@style/Heading"
                         android:text="悬浮窗权限" />
                     <TextView style="@style/Label"
-                        android:text="从车机已安装的应用中选择一个，确认后授权。需要车机已授权的 ADB 连接。" />
-                    <TextView style="@style/Label"
-                        android:text="车机 ADB 端口" />
-                    <EditText style="@style/Field"
-                        android:hint="5555"
-                        android:inputType="number"
-                        android:id="@+id/overlayPort"
-                        android:text="5555" />
+                        android:id="@+id/overlayChannel"
+                        android:text="从车机已安装的应用中选择一个，确认后授权。当前复用首页 Telnet 通道（端口 23），无需开启 ADB。" />
                     <Button style="@style/Action"
                         android:id="@+id/btnOverlay"
                         android:text="选择车机应用" />

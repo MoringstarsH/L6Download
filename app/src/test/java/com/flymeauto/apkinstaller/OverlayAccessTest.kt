@@ -93,4 +93,60 @@ class OverlayAccessTest {
         assertEquals(1, writes.size)
         assertEquals(0, openSessions)
     }
+
+    @Test fun telnetSessionCleansPromptsAndSupportsRootGrant() {
+        var currentMode = "default"
+        val telnetWrites = mutableListOf<String>()
+        var closedCount = 0
+        val telnetAccess = OverlayAccess {
+            val fakeTelnet = object : TelnetTransport {
+                override fun connect(onBanner: (String) -> Unit) = Unit
+                override fun close() { closedCount++ }
+                override fun exec(command: String, timeoutMs: Long, onLine: (String) -> Unit): ShellResult = when (command) {
+                    "am get-current-user" -> ShellResult(0, ":/ # am get-current-user\r\n0\r\n:/ # ")
+                    "id -u" -> ShellResult(0, "127|L6:/ # 0\n:/ #")
+                    "settings get secure android_id" -> ShellResult(0, ":/ # abcdef0123456789\n:/ # ")
+                    "pm list packages -U --user 0" -> ShellResult(
+                        0,
+                        ":/ # package:com.example.car uid:10123\npackage:com.example.other uid:10124\n:/ # "
+                    )
+                    "dumpsys package com.example.car" -> ShellResult(
+                        0,
+                        ":/ # dumpsys package com.example.car\n  versionName=2.0\n  targetSdk=34\n    android.permission.SYSTEM_ALERT_WINDOW\n:/ # "
+                    )
+                    "appops get --user 0 com.example.car SYSTEM_ALERT_WINDOW" -> ShellResult(
+                        0,
+                        ":/ # Uid mode: SYSTEM_ALERT_WINDOW: $currentMode\n:/ # "
+                    )
+                    "appops set --user 0 com.example.car SYSTEM_ALERT_WINDOW allow" -> {
+                        telnetWrites.add(command)
+                        currentMode = "allow"
+                        ShellResult(0, ":/ # appops set --user 0 com.example.car SYSTEM_ALERT_WINDOW allow\n:/ # ")
+                    }
+                    else -> ShellResult(1, "unknown command: $command")
+                }
+            }
+            TelnetOverlaySession(fakeTelnet)
+        }
+
+        val apps = telnetAccess.list()
+        assertEquals(listOf(app, InstalledPackage("com.example.other", 10124)), apps)
+        val before = telnetAccess.preview(app)
+        assertEquals(0, before.shellUid)
+        assertEquals("default", before.mode)
+        val result = telnetAccess.grant(before) {}
+        assertTrue(result.contains("重连后 allow"))
+        assertEquals(1, telnetWrites.size)
+        assertEquals(4, closedCount)
+    }
+
+    @Test fun telnetSessionPreservesNonBlankErrorOutput() {
+        val cleaned = TelnetOverlaySession.cleanTelnetOutput(
+            "appops set --user 0 com.example.car SYSTEM_ALERT_WINDOW allow",
+            ":/ # Error: No such package com.example.car\n:/ # "
+        )
+        assertEquals("Error: No such package com.example.car", cleaned)
+        assertEquals("Telnet", OverlayTarget(ConnectionMode.TELNET_HTTP, "240e::1", 23).channelName)
+        assertEquals("ADB", OverlayTarget(ConnectionMode.ADB, "240e::1", 5555).channelName)
+    }
 }

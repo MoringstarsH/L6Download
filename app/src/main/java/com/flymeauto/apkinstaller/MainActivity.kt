@@ -308,19 +308,25 @@ class MainActivity : AppCompatActivity() {
         updateChannel()
         findViewById<View>(R.id.btnLocal).setOnClickListener { showLocalAdbSetupDialog() }
         findViewById<Button>(R.id.cancelTask).setOnClickListener { viewModel.cancelActiveTask() }
-        val portField = findViewById<EditText>(R.id.overlayPort)
-        val prefs = getSharedPreferences("flyme_installer_prefs", Context.MODE_PRIVATE)
-        portField.setText(prefs.getString("overlay_port", "5555"))
         findViewById<Button>(R.id.btnOverlay).setOnClickListener {
             val host = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
-            val port = portField.text.toString().trim().toIntOrNull()
+            val mode = if (rbAdb.isChecked) ConnectionMode.ADB else ConnectionMode.TELNET_HTTP
+            val portText = etCarPort.text.toString().trim()
+            val port = if (portText.isEmpty()) {
+                if (mode == ConnectionMode.ADB) 5555 else 23
+            } else {
+                portText.toIntOrNull()
+            }
             when {
-                host.isBlank() -> etCarIp.error = "请先填写车机地址"
-                port == null || port !in 1..65535 -> portField.error = "请输入有效的 ADB 端口"
+                host.isBlank() -> {
+                    findViewById<TextView>(R.id.overlayResult).text = "请先前往首页填写车机地址"
+                }
+                port == null || port !in 1..65535 -> {
+                    findViewById<TextView>(R.id.overlayResult).text = "首页车机端口无效，请检查安装选项中的端口设置"
+                }
                 else -> {
-                    prefs.edit().putString("overlay_port", port.toString()).apply()
                     savePrefs()
-                    viewModel.overlay.load(OverlayTarget(host, port))
+                    viewModel.overlay.load(OverlayTarget(mode, host, port))
                 }
             }
         }
@@ -362,9 +368,15 @@ class MainActivity : AppCompatActivity() {
         btnQueryAdb.isEnabled = ready
         btnEnableAdb.isEnabled = ready
         btnDisableAdb.isEnabled = ready
-        val port = etCarPort.text.toString().toIntOrNull()
+        val port = etCarPort.text.toString().trim().toIntOrNull()
         val mode = if (rbAdb.isChecked) ConnectionMode.ADB else ConnectionMode.TELNET_HTTP
         val channel = if (rbAdb.isChecked) "ADB" else "Telnet"
+        val effectivePort = port ?: if (rbAdb.isChecked) 5555 else 23
+        findViewById<TextView>(R.id.overlayChannel).text = if (mode == ConnectionMode.ADB) {
+            "从车机已安装的应用中选择一个，确认后授权。当前复用首页 ADB 通道（端口 $effectivePort），也可在首页安装选项切回 Telnet。"
+        } else {
+            "从车机已安装的应用中选择一个，确认后授权。当前复用首页 Telnet 通道（端口 $effectivePort），无需开启 ADB。"
+        }
         val check = state.lastCheck?.takeIf { it.mode == mode && it.host == host && it.port == port }
         val status = when {
             host.isBlank() -> "未选择车机"
@@ -447,7 +459,8 @@ class MainActivity : AppCompatActivity() {
                 info.app.name + "\n版本 " + info.version + "  ·  UID " + info.app.uid +
                 "\ntargetSdk " + info.targetSdk + "  ·  用户 0" +
                 "\n车机 " + LocalApkHttpServer.formatHostForUrl(t.host) + ":" + t.port +
-                "\nADB 身份 UID " + info.shellUid + "\n当前状态 " + info.mode +
+                "\n连接通道 " + t.channelName + "  ·  Shell UID " + info.shellUid +
+                "\n当前状态 " + info.mode +
                 "\n\n允许后，该应用可以覆盖其他应用的画面。请确认包名和来源可信，仅在驻车时操作。"
             )
             .setNegativeButton("关闭", null)
@@ -471,7 +484,6 @@ class MainActivity : AppCompatActivity() {
                     else -> state.statusText
                 }
                 findViewById<View>(R.id.btnLocal).isEnabled = !running
-                findViewById<EditText>(R.id.overlayPort).isEnabled = !running
                 etCarIp.isEnabled = !running
                 findViewById<Button>(R.id.cancelTask).apply {
                     visibility = if (running && pagesOnMore()) View.VISIBLE else View.GONE

@@ -1,8 +1,18 @@
 package com.flymeauto.apkinstaller
 
+import kotlinx.coroutines.CancellationException
 import java.io.Closeable
+import java.util.concurrent.atomic.AtomicBoolean
 
-internal data class OverlayTarget(val host: String, val port: Int)
+internal data class OverlayTarget(
+    val mode: ConnectionMode,
+    val host: String,
+    val port: Int
+) {
+    val channelName: String
+        get() = if (mode == ConnectionMode.ADB) "ADB" else "Telnet"
+}
+
 internal data class InstalledPackage(val name: String, val uid: Int)
 internal data class OverlaySnapshot(
     val app: InstalledPackage, val version: String, val targetSdk: Int,
@@ -14,7 +24,62 @@ internal interface OverlaySession : Closeable {
     fun read(command: String): String
 }
 
-/** One authorized ADB session per phase. No generic shell input from the UI. */
+internal class TelnetOverlaySession(
+    private val telnet: TelnetTransport,
+    private val isCancelled: () -> Boolean = { false },
+    private val onClose: () -> Unit = {},
+    private val commandTimeoutMs: Long = 20_000L
+) : OverlaySession {
+    private val closed = AtomicBoolean(false)
+
+    override fun read(command: String): String {
+        if (isCancelled()) throw CancellationException()
+        val response = telnet.exec(command, timeoutMs = commandTimeoutMs)
+        check(response.exitCode == 0) { "车机拒绝请求或命令失败，退出码 " + response.exitCode }
+        return cleanTelnetOutput(command, response.output)
+    }
+
+    override fun close() {
+        if (closed.compareAndSet(false, true)) {
+            onClose()
+            telnet.close()
+        }
+    }
+
+    companion object {
+        private val ANSI_CSI = Regex("""\u001B\[[0-9;?]*[ -/]*[@-~]""")
+        private val SHELL_PROMPT = Regex("""^(?:\d+\|)?(?:[a-zA-Z0-9_@.:/()~-]+\s*)?[#$](?:\s+|$)""")
+        private val STANDALONE_PROMPT = Regex("""^\s*(?:\d+\|)?(?:[a-zA-Z0-9_@.:/()~-]+\s*)?[#$]\s*$""")
+
+        internal fun cleanTelnetOutput(command: String, rawOutput: String): String {
+            val trimmedCommand = command.trim()
+            val cleanedLines = mutableListOf<String>()
+            val normalized = rawOutput.replace("\r\n", "\n").replace('\r', '\n')
+            for (rawLine in normalized.lineSequence()) {
+                val noAnsi = ANSI_CSI.replace(rawLine, "")
+                if (STANDALONE_PROMPT.matches(noAnsi)) continue
+                var line = noAnsi
+                while (true) {
+                    val stripped = SHELL_PROMPT.replaceFirst(line, "")
+                    if (stripped == line) break
+                    line = stripped
+                }
+                val trimmed = line.trim()
+                if (trimmed.isEmpty()) continue
+                if (trimmed == trimmedCommand) continue
+                if (trimmed.startsWith("<") && trimmed.length >= 12 &&
+                    trimmedCommand.endsWith(trimmed.removePrefix("<").trim())
+                ) {
+                    continue
+                }
+                cleanedLines.add(line.trimEnd())
+            }
+            return cleanedLines.joinToString("\n").trim()
+        }
+    }
+}
+
+/** One session per phase (Telnet or ADB). No generic shell input from the UI. */
 internal class OverlayAccess(private val connect: () -> OverlaySession) {
     private val packageLine = Regex("""package:([a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z][a-zA-Z0-9_]*)+) +uid:(\d+)""")
     private val appOp = Regex("""(?m)^\s*(?:Uid mode:\s*)?SYSTEM_ALERT_WINDOW:\s*([a-z_]+)(?=;|\s|$)""")
@@ -35,14 +100,14 @@ internal class OverlayAccess(private val connect: () -> OverlaySession) {
             val match = packageLine.matchEntire(it.trim()) ?: return@mapNotNull null
             InstalledPackage(match.groupValues[1], match.groupValues[2].toInt())
         }.distinct().sortedBy { it.name.lowercase() }.toList().also {
-            check(it.isNotEmpty()) { "未读取到用户 0 的应用，检查 ADB 授权" }
+            check(it.isNotEmpty()) { "未读取到用户 0 的应用，请检查车机连接" }
         }
 
     fun list(): List<InstalledPackage> = checkedSession().use { packages(it) }
 
     private fun inspect(s: OverlaySession, app: InstalledPackage): OverlaySnapshot {
         val shell = s.read("id -u").trim().toIntOrNull()
-        check(shell == 0 || shell == 2000) { "无法确认 ADB shell 身份" }
+        check(shell == 0 || shell == 2000) { "无法确认车机 shell 身份" }
         val device = s.read("settings get secure android_id").trim()
         check(device.matches(Regex("[0-9a-fA-F]{1,32}"))) { "无法核实车机身份" }
         val matches = packages(s).filter { it.name == app.name }

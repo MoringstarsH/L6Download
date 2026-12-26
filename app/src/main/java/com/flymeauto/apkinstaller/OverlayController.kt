@@ -25,7 +25,7 @@ internal class OverlayController(
 
     fun preview(target: OverlayTarget, app: InstalledPackage) = run(target, "核对应用权限") { access, ctx ->
         val info = access.preview(app)
-        ctx.log("[悬浮窗] " + app.name + " · UID " + app.uid + " · v" + info.version +
+        ctx.log("[悬浮窗] (${target.channelName}) " + app.name + " · UID " + app.uid + " · v" + info.version +
             " · targetSdk " + info.targetSdk + " · " + info.mode)
         OverlayScreen.Confirm(target, info)
     }
@@ -43,24 +43,49 @@ internal class OverlayController(
         coordinator.launchExclusive("$title…", cancellable = !writing) { ctx ->
             screen.value = OverlayScreen.Message("$title…")
             try {
-                val key = AdbIdentityStore.loadOrGenerateCarAdbKeyPair(application, ctx.log)
+                val adbKey = if (target.mode == ConnectionMode.ADB) {
+                    AdbIdentityStore.loadOrGenerateCarAdbKeyPair(application, ctx.log)
+                } else {
+                    null
+                }
                 val access = OverlayAccess {
-                    val adb = Dadb.create(target.host, target.port, key)
-                    object : OverlaySession {
-                        private val closed = AtomicBoolean(false)
-                        override fun read(command: String): String {
-                            if (ctx.isCancelled()) throw CancellationException()
-                            val response = adb.shell(command)
-                            check(response.exitCode == 0) { "车机拒绝请求或命令失败，退出码 " + response.exitCode }
-                            return response.allOutput.trim()
-                        }
-                        override fun close() {
-                            if (closed.compareAndSet(false, true)) {
-                                ctx.unregisterResource(this)
-                                adb.close()
+                    if (ctx.isCancelled()) throw CancellationException()
+                    when (target.mode) {
+                        ConnectionMode.TELNET_HTTP -> {
+                            val telnet = TelnetClient(target.host, target.port, connectTimeoutMs = 8_000)
+                            ctx.registerResource(telnet)
+                            try {
+                                telnet.connect {}
+                            } catch (e: Throwable) {
+                                ctx.unregisterResource(telnet)
+                                telnet.close()
+                                throw e
                             }
+                            TelnetOverlaySession(
+                                telnet = telnet,
+                                isCancelled = ctx.isCancelled,
+                                onClose = { ctx.unregisterResource(telnet) }
+                            )
                         }
-                    }.also { ctx.registerResource(it) }
+                        ConnectionMode.ADB -> {
+                            val adb = Dadb.create(target.host, target.port, requireNotNull(adbKey))
+                            object : OverlaySession {
+                                private val closed = AtomicBoolean(false)
+                                override fun read(command: String): String {
+                                    if (ctx.isCancelled()) throw CancellationException()
+                                    val response = adb.shell(command)
+                                    check(response.exitCode == 0) { "车机拒绝请求或命令失败，退出码 " + response.exitCode }
+                                    return response.allOutput.trim()
+                                }
+                                override fun close() {
+                                    if (closed.compareAndSet(false, true)) {
+                                        ctx.unregisterResource(this)
+                                        adb.close()
+                                    }
+                                }
+                            }.also { ctx.registerResource(it) }
+                        }
+                    }
                 }
                 val next = action(access, ctx)
                 if (next is OverlayScreen.Message) ctx.log("[悬浮窗] " + next.text)
@@ -69,7 +94,11 @@ internal class OverlayController(
                 screen.value = OverlayScreen.Idle
                 throw e
             } catch (e: Exception) {
-                val prefix = if (writing) "结果未确认，请重新查询。" else "请检查车机 ADB 连接和授权。"
+                val prefix = when {
+                    writing -> "结果未确认，请重新查询。"
+                    target.mode == ConnectionMode.ADB -> "请检查车机 ADB 连接和授权。"
+                    else -> "请检查车机 Telnet 连接。"
+                }
                 val message = prefix + "\n" + (e.message ?: e.javaClass.simpleName)
                 ctx.log("[悬浮窗] $message")
                 screen.value = if (ctx.isCancelled()) OverlayScreen.Idle else OverlayScreen.Message(message)
