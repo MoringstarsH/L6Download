@@ -1,27 +1,62 @@
-# L6Download 1.4.0
+# L6Download v1.5.0 & L6Helper v1.0.0
 
-Android 手机端车机 APK 安装工具。面向银河 L6 的局域网使用场景。请在驻车时操作，仅连接本人管理的车机。Telnet 和本地 HTTP 不加密，请使用可信的隔离网络。
+面向吉利银河 L6（G733 / Android 11 / Flyme Auto 2.3.1）的**双端局域网协同工具套件**。请在驻车时操作，仅连接本人管理的车机，并确保处于可信局域网或手机热点环境。
 
-## 安装 APK
+---
 
-首页默认使用 Telnet，保留上次保存的安装通道。填写车机地址或选择热点设备，测试连接后选择手机上的 APK，再点「推送并安装」。展开「传输与安装选项」可调整端口、手机地址、安装用户、临时文件清理和 ADB 备用通道。两页共用车机地址和操作记录。
+## 双模块架构
 
-## 更多能力
+| 模块 | 应用名 | 包名 | 版本 | 运行位置 | 职责 |
+|---|---|---|---|---|---|
+| `:app` | **L6Download** | `com.flymeauto.apkinstaller` | `1.5.0` (`versionCode=10`) | 手机端 | 支持三通道（车机插件 / Telnet / 无线 ADB）推送安装 APK、部署并拉起车机插件、管理悬浮窗权限、监控车机 EVCC 本机 ADB Shell 状态 |
+| `:car-helper` | **L6Helper** | `com.flymeauto.carhelper` | `1.0.0` (`versionCode=1`) | 车机端 | 经 `[::1]:23` 自举本机受控 `RootService`、实现 EVCC 式本机无线调试 TLS ADB Shell (`uid=0`)、提供受控局域网 HTTP/JSON API（默认端口 `18623`）与车机本地悬浮窗管理界面 |
 
-- 「悬浮窗权限」复用首页当前车机连接通道，默认直接走 Telnet（端口 23），无需开启车机 ADB；若首页已切换到 ADB 通道，也会跟随使用 ADB。
-- 点击「选择车机应用」读取用户 0 的包名和 UID，搜索包名后点选一个应用。确认框显示完整包名、版本、UID、目标 SDK、车机地址、连接通道、Shell UID 和当前悬浮窗状态。只选择你信任的应用。
-- 复用现有连接身份（Telnet root 或 ADB shell），不额外提权。确认前后核对用户、设备和包身份，要求应用声明悬浮窗权限。已允许的应用不重复写入。
-- 点击「仅允许此应用」只改这个包的悬浮窗 AppOp。关闭会话并新建连接，回读为 allow 才报告成功。写后失联会标记结果未确认，不自动重试。不会修改相机或日志权限，不会强停应用。
-- AppOps 回读无法证明车机实际显示效果或重启后的状态。如应用缓存了旧状态，可手动重新打开。车机 ADB 状态管理、手机本机配对和悬浮窗授权是独立操作。
+---
 
-## 编译及验证
+## EVCC 本机 ADB Shell 原理（免远程 5555 ADB）
 
-使用 JDK 17、Android SDK Platform 34、Build Tools 34.0.0 和项目自带的 Gradle 8.5 Wrapper。Windows PowerShell 下执行
+在无对公 USB 且不开放远程 TCP 5555 的车机环境中，`:car-helper` 在车机**本机独立自洽**完成提权与调试通道建立（详见 [docs/EVCC_ADB_Shell_功能说明.md](docs/EVCC_ADB_Shell_功能说明.md)）：
 
-```powershell
-.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug
+1. **本机 RootService 自举**：显式连接车机 IPv6 回环 `[::1]:23`（`busybox telnetd`，注：`127.0.0.1:23` 受 `iptables` 限制不通），执行专属目录 `starter.sh`，以 `setsid nohup /system/bin/app_process /system/bin com.flymeauto.carhelper.root.RootServiceMain` 拉起本机 `uid=0` 受控守护进程；通过抽象 Unix 域套接字 `l6helper_rootsvc` + `LocalSocket.getPeerCredentials()` 仅放行 `uid=0` 或本应用同 `appId`，不改动 SELinux，不暴露无限制任意 Shell。
+2. **开启本机无线调试与发现随机 TLS 端口**：经 RootService 启用 `adb_enabled=1`、`adb_wifi_enabled=1`、`persist.adb.tls_server.enable=1`；优先读 `getprop service.adb.tls.port`，兜底扫描 `/proc/net/tcp` 与 `/proc/net/tcp6` 并用明文 ADB `CNXN → A_STLS` 握手确认真实 TLS 端口。
+3. **持久密钥 + 原子写入 `adb_keys` + `root:` 提权**：在 `noBackupFilesDir` 生成持久 RSA-2048 密钥与自签 X.509 证书，连接 `127.0.0.1:<tls_port>`；未授权时经 RootService 原子备份并写入 `<base64 pubkey> l6helper@adb` 至 `/data/misc/adb/adb_keys`（去重旧条目、`0640`、`root:shell`、`restorecon`、回读校验），重启 `adbd` 后重连并发送 `root:` 获取 `uid=0` 本机 ADB Shell；若本机 TLS 临时异常，受控白名单 RootService 兜底核心权限与安装操作。
+4. **防公网 IPv6 裸奔与强鉴权**：车机端局域网 HTTP API（默认 `18623`）强制限制仅允许**私网 IPv4** 或 **与车机同 `/64` 前缀的 IPv6** 访问；除 `/api/v1/health` 与 `/api/v1/pair` 外全部强制 256-bit Bearer Token 鉴权，首次配对使用带有效期与防爆破限频的一次性 6 位数字配对码，支持一键撤销全部已配对设备。
+
+---
+
+## 首次部署与配对流程
+
+1. **安装车机端插件**：
+   - 在手机端 L6Download 1.5.0 首页填写或扫描车机地址（保持 Telnet 端口 `23`）；
+   - 进入「车机插件（L6Helper）」面板，点击「选择插件 APK」选中 `:car-helper` 编译出的 APK（自动核对包名 `com.flymeauto.carhelper` 与版本，防误装普通包）；
+   - 点击「Telnet 安装插件」推送安装至车机。
+2. **一键拉起与 6 位码配对**：
+   - 点击「一键拉起车机插件界面」（经 Telnet 执行 `am start -n com.flymeauto.carhelper/.MainActivity`），车机屏幕将自动展示局域网地址、端口（默认 `18623`）与 6 位配对码；
+   - 在手机端输入 6 位配对码点击「配对绑定」，手机端将持久化保存 Bearer Token 至 `noBackupFilesDir`（禁云备份）并自动拉取车机 EVCC 本机 ADB Shell 状态。
+3. **日常使用（车机插件通道，推荐）**：
+   - 点击「切换首页为『车机插件（推荐）』通道」；
+   - **安装 APK**：直接流式上传至 `/api/v1/install`，带进度显示与强制 SHA-256 摘要校验，安装后自动清理车机临时文件；
+   - **悬浮窗权限**：实时拉取 `/api/v1/apps` 展示车机第三方应用名称、版本与当前悬浮窗状态，一键开关经 `/api/v1/overlay/set` 单包写入（仅 user 0）并独立回读校验；
+   - **保留兜底通道**：首页与悬浮窗页继续完整保留「Telnet」与「无线 ADB」通道。
+
+---
+
+## 编译与单元测试（云端 / Gradle 双模块命令）
+
+需要 JDK 17、Android SDK Platform 34、Build Tools 34.0.0 与项目自带 Gradle 8.5 Wrapper：
+
+```bash
+# 运行双模块全部 JVM 单元测试 + 编译双模块 Debug APK
+./gradlew :app:testDebugUnitTest :car-helper:testDebugUnitTest :app:assembleDebug :car-helper:assembleDebug --stacktrace
 ```
 
-Linux 下使用 `./gradlew :app:testDebugUnitTest :app:assembleDebug`。调试包位于 `app/build/outputs/apk/debug/app-debug.apk`。正式包需要原签名和私有的签名配置。不要把密钥或密码放入仓库。
+Windows PowerShell：
 
-验收时分别检查首页默认通道、展开参数、切页保留地址、文件选择、任务取消和失败提示。悬浮窗先用测试设备和测试包验证同前缀包名、用户切换、拒绝授权、断线及已允许场景。确认其他应用和其他权限保持原状。
+```powershell
+.\gradlew.bat :app:testDebugUnitTest :car-helper:testDebugUnitTest :app:assembleDebug :car-helper:assembleDebug
+```
+
+输出产物路径（供云端 CI / 构建环境使用）：
+- 手机端 L6Download v1.5.0：`app/build/outputs/apk/debug/app-debug.apk`
+- 车机端 L6Helper v1.0.0：`car-helper/build/outputs/apk/debug/car-helper-debug.apk`
+- 正式签名包需显式提供 `RELEASE_STORE_FILE`、`RELEASE_STORE_PASSWORD`、`RELEASE_KEY_ALIAS`、`RELEASE_KEY_PASSWORD` 环境变量或 Gradle 属性，严禁将密钥提交进仓库。

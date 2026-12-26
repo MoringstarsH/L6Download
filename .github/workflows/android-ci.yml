@@ -21,11 +21,16 @@ jobs:
           java-version: '17'
           cache: gradle
       - run: chmod +x gradlew
-      - run: ./gradlew testDebugUnitTest assembleDebug --stacktrace
+      - run: ./gradlew :app:testDebugUnitTest :car-helper:testDebugUnitTest :app:assembleDebug :car-helper:assembleDebug --stacktrace
       - uses: actions/upload-artifact@v4
         with:
-          name: L6Download-v1.4.0-debug-apk
+          name: L6Download-v1.5.0-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: L6Helper-v1.0.0-debug-apk
+          path: car-helper/build/outputs/apk/debug/car-helper-debug.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
@@ -34,3 +39,5 @@ jobs:
           path: |
             app/build/reports/tests/testDebugUnitTest/
             app/build/test-results/testDebugUnitTest/
+            car-helper/build/reports/tests/testDebugUnitTest/
+            car-helper/build/test-results/testDebugUnitTest/
