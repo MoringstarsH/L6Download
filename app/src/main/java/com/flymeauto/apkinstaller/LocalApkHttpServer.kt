@@ -602,13 +602,39 @@ class LocalApkHttpServer internal constructor(
         private val STRICT_IPV6_CHARS_REGEX = Regex("""^[0-9a-fA-F:]{2,45}$""")
 
         /**
-         * 严格校验是否为合法纯数字 IPv4 / IPv6 字面量（拒绝域名、空白、控制字符、shell 元字符与 %scope）。
+         * T04: 在 trim / 去括号前先严格检查原值，拒绝任何控制字符、单边括号、嵌套/多余括号、
+         * 空白、域名、shell 元字符与 %scope，仅接受合法纯数字 IPv4 或 IPv6 字面量。
          */
         fun isValidNumericIpLiteral(raw: String): Boolean {
-            val clean = normalizeHost(raw)
-            if (clean.isEmpty() || clean.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }) {
+            if (raw.isEmpty()) return false
+            // 在 trim 之前先拦截所有控制字符（含首尾 \r / \n / \t / \u0000 等）
+            if (raw.any { it.code < 0x20 || it.code == 0x7F }) {
                 return false
             }
+            val trimmed = raw.trim(' ')
+            if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) {
+                return false
+            }
+
+            val startsBracket = trimmed.startsWith("[")
+            val endsBracket = trimmed.endsWith("]")
+            if (startsBracket != endsBracket) {
+                // 拒绝单边括号，如 "[2409::1" 或 "2409::1]"
+                return false
+            }
+            val clean = if (startsBracket) {
+                val inner = trimmed.substring(1, trimmed.length - 1)
+                if (inner.isEmpty() || inner.contains('[') || inner.contains(']') || !inner.contains(':')) {
+                    return false
+                }
+                inner
+            } else {
+                if (trimmed.contains('[') || trimmed.contains(']')) {
+                    return false
+                }
+                trimmed
+            }
+
             val v4 = STRICT_IPV4_REGEX.matchEntire(clean)
             if (v4 != null) {
                 return (1..4).all { idx ->

@@ -5,6 +5,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
+import com.flymeauto.carhelper.BuildConfig
 import com.flymeauto.carhelper.adb.AdbKeyMaterialStore
 import com.flymeauto.carhelper.adb.LocalAdbShellStatus
 import com.flymeauto.carhelper.adb.LocalTlsAdbShellEngine
@@ -13,6 +14,7 @@ import com.flymeauto.carhelper.adb.PermissionGrantOutcome
 import com.flymeauto.carhelper.adb.PrivilegedOpResult
 import com.flymeauto.carhelper.install.ApkManifestInfo
 import com.flymeauto.carhelper.install.AppPermissionGrantEngine
+import com.flymeauto.carhelper.install.InstallJobManager
 import com.flymeauto.carhelper.install.PermissionGrantReport
 import com.flymeauto.carhelper.root.RootServiceClient
 import com.flymeauto.carhelper.root.RootServiceStarter
@@ -76,6 +78,16 @@ class CarHelperRuntime private constructor(
         log = ::appendLog
     )
 
+    // S12: 安装作业队列由 CarHelperRuntime 长期持有，跨 HTTP 端口切换/重启复用并延续不确定作业阻断状态
+    private val installJobManager = InstallJobManager(
+        installRunner = { staged -> installApkFile(staged) },
+        permissionGranter = { manifest -> grantAllDeclaredPermissions(manifest) },
+        isAuthValid = { pairingId, epoch ->
+            pairingId.isBlank() || authManager.isPairingActive(pairingId, epoch)
+        },
+        log = ::appendLog
+    )
+
     @Volatile
     private var httpServer: CarHelperHttpServer? = null
 
@@ -123,7 +135,9 @@ class CarHelperRuntime private constructor(
             backend = this,
             stagingDir = stagingDir,
             onPairedStateChanged = { refreshUiSnapshot() },
-            log = ::appendLog
+            log = ::appendLog,
+            installJobManager = installJobManager,
+            closeJobManagerOnClose = false
         )
         try {
             server.start()
@@ -151,6 +165,8 @@ class CarHelperRuntime private constructor(
         } catch (_: Exception) {
         }
         httpServer = null
+        // S12: 停服关闭时终结未启动的排队任务并清理其 staging 文件，保留终态回执与不确定作业阻断状态
+        installJobManager.cancelQueuedJobs("车机局域网服务已停止，未启动的排队安装任务已取消")
         refreshUiSnapshot()
     }
 
@@ -204,7 +220,12 @@ class CarHelperRuntime private constructor(
     fun revokeAllPairedDevices(): Boolean {
         return try {
             val count = authManager.revokeAll()
-            appendLog("[配对] 已撤销全部 $count 台已配对设备并轮换配对码")
+            val cancelledQueued = installJobManager.cancelQueuedJobs(
+                reason = "配对凭证已撤销，未启动的排队安装任务已取消",
+                onlyIfAuthRevoked = true
+            )
+            val queueSuffix = if (cancelledQueued > 0) "，并取消 $cancelledQueued 个排队安装任务" else ""
+            appendLog("[配对] 已撤销全部 $count 台已配对设备并轮换配对码$queueSuffix")
             refreshUiSnapshot()
             true
         } catch (e: Exception) {
@@ -347,6 +368,47 @@ class CarHelperRuntime private constructor(
     }
 
     override fun grantPermission(packageName: String, permission: String): PermissionGrantOutcome {
+        // S21: 复用 AppPermissionGrantEngine 白名单、APK 实际 <uses-permission> 声明与 user 0 校验
+        if (android.os.Process.myUid() / 100000 != 0) {
+            return PermissionGrantOutcome(
+                ok = false,
+                packageName = packageName,
+                permission = permission,
+                granted = false,
+                via = "policy_guard",
+                message = "仅允许用户 0 执行权限授予"
+            )
+        }
+        val currentUser = adbEngine.asPermissionCommandBridge().getCurrentUser()
+        val pm = appContext.packageManager
+        val declaredPermissions = try {
+            val pkgInfo = pm.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS)
+            pkgInfo.requestedPermissions?.toSet() ?: emptySet()
+        } catch (_: Exception) {
+            null
+        }
+        val existsOnDevice = try {
+            pm.getPermissionInfo(permission, 0) != null
+        } catch (_: Exception) {
+            false
+        }
+        val rejection = AppPermissionGrantEngine.validateSinglePermissionGrant(
+            permission = permission,
+            currentUser = currentUser,
+            declaredPermissions = declaredPermissions,
+            permissionExistsOnDevice = existsOnDevice
+        )
+        if (rejection != null) {
+            appendLog("[权限拦截] 拒绝独立授予 $packageName / $permission: $rejection")
+            return PermissionGrantOutcome(
+                ok = false,
+                packageName = packageName,
+                permission = permission,
+                granted = false,
+                via = "policy_guard",
+                message = rejection
+            )
+        }
         return adbEngine.grantPermission(packageName, permission)
     }
 
@@ -416,7 +478,7 @@ class CarHelperRuntime private constructor(
         const val PREFS_NAME = "car_helper_prefs"
         const val KEY_SERVER_PORT = "server_port"
         const val KEY_BOOT_AUTO_START = "auto_start_on_boot"
-        const val PLUGIN_VERSION = "1.1.0"
+        val PLUGIN_VERSION: String = BuildConfig.VERSION_NAME
         private const val MAX_LOG_LINES = 200
         private const val MAX_LOG_CHARS = 32_000
         private const val MAX_SINGLE_LOG_LINE_CHARS = 1_500

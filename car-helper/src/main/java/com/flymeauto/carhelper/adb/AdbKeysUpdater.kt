@@ -19,10 +19,10 @@ data class AdbKeysUpdateResult(
 /**
  * 原子更新 /data/misc/adb/adb_keys：
  * 1. 严格校验公钥行格式（必须为 <base64> l6helper@adb）；
- * 2. 若原文件存在，先备份为 adb_keys.bak.<timestamp>；
+ * 2. 若原文件存在，先备份为 adb_keys.bak.<timestamp>，并严格清理超额备份确保数量 <= 5；
  * 3. 过滤并去重所有旧的 l6helper@adb 行，保留其他已有信任公钥；
- * 4. 写入同目录临时文件 -> 设置 0640 / system:shell (1000:2000) / restorecon -> 原子替换目标文件；
- * 5. 回读目标文件确认精确公钥行存在。
+ * 4. 写入同目录临时文件 -> 严格检查 0640 / 1000:2000 / restorecon 退出码 -> 仅允许同目录原子替换（不支持时保留原件报错）；
+ * 5. 回读目标文件确认精确公钥行存在、其他已有公钥无丢失且备份数 <= 5。
  */
 object AdbKeysUpdater {
     const val DEFAULT_ADB_KEYS_PATH = "/data/misc/adb/adb_keys"
@@ -90,7 +90,7 @@ object AdbKeysUpdater {
                     backupPath = null,
                     removedOldEntries = 0,
                     verifiedReadback = false,
-                    message = "备份原 adb_keys 失败: ${e.message}"
+                    message = "备份或清理超额 adb_keys 备份失败（原文件已保留）: ${e.message}"
                 )
             }
             existingLines.addAll(originalText.lines().map { it.trim() }.filter { it.isNotEmpty() })
@@ -120,14 +120,18 @@ object AdbKeysUpdater {
                 backupPath = backupFile?.absolutePath,
                 removedOldEntries = removedCount,
                 verifiedReadback = false,
-                message = "原子替换 adb_keys 失败（原文件已保留）: ${e.message}"
+                message = "原子替换或权限设置失败（原文件已保留）: ${e.message}"
             )
         }
 
+        val backupsAfter = countBackups(parentDir, targetFile.name)
         val verified = try {
-            val readback = targetFile.readLines(Charsets.UTF_8).map { it.trim() }
-            readback.count { it == cleanLine } == 1 &&
-                readback.count { it.endsWith(" $KEY_COMMENT") } == 1
+            val readback = targetFile.readLines(Charsets.UTF_8).map { it.trim() }.filter { it.isNotEmpty() }
+            readback == finalLines &&
+                readback.count { it == cleanLine } == 1 &&
+                readback.count { it.endsWith(" $KEY_COMMENT") || it == KEY_COMMENT } == 1 &&
+                keptLines.all { it in readback } &&
+                backupsAfter <= MAX_BACKUP_COUNT
         } catch (_: Exception) {
             false
         }
@@ -138,14 +142,14 @@ object AdbKeysUpdater {
             removedOldEntries = removedCount,
             verifiedReadback = verified,
             message = if (verified) {
-                "已原子更新 adb_keys 并通过回读校验（清理旧条目 $removedCount 条）"
+                "已原子更新 adb_keys 并通过回读校验（清理旧条目 $removedCount 条，保留其他公钥 ${keptLines.size} 条）"
             } else {
-                "adb_keys 写入后回读校验失败"
+                "adb_keys 写入后回读校验失败（目标条目、已有公钥完整性或备份数量未通过校验）"
             }
         )
     }
 
-    private fun defaultSameDirAtomicReplace(tempFile: File, targetFile: File) {
+    internal fun defaultSameDirAtomicReplace(tempFile: File, targetFile: File) {
         val tempParent = tempFile.parentFile?.canonicalFile
         val targetParent = targetFile.parentFile?.canonicalFile
         if (tempParent == null || tempParent != targetParent) {
@@ -158,43 +162,79 @@ object AdbKeysUpdater {
                 StandardCopyOption.REPLACE_EXISTING,
                 StandardCopyOption.ATOMIC_MOVE
             )
-        } catch (_: AtomicMoveNotSupportedException) {
-            Files.move(
-                tempFile.toPath(),
-                targetFile.toPath(),
-                StandardCopyOption.REPLACE_EXISTING
-            )
+        } catch (e: AtomicMoveNotSupportedException) {
+            throw IOException("当前文件系统不支持同目录原子替换（ATOMIC_MOVE），已拒绝降级覆写并保留原文件", e)
         }
     }
 
-    internal fun pruneOldBackups(parentDir: File, baseName: String, maxBackups: Int = MAX_BACKUP_COUNT) {
+    internal fun countBackups(parentDir: File, baseName: String): Int {
+        val prefix = "$baseName.bak."
+        return parentDir.listFiles()?.count { it.isFile && it.name.startsWith(prefix) } ?: 0
+    }
+
+    @Throws(IOException::class)
+    internal fun pruneOldBackups(
+        parentDir: File,
+        baseName: String,
+        maxBackups: Int = MAX_BACKUP_COUNT,
+        deleter: (File) -> Boolean = { f -> f.delete() && !f.exists() }
+    ) {
         val prefix = "$baseName.bak."
         val backups = parentDir.listFiles()
             ?.filter { it.isFile && it.name.startsWith(prefix) }
             ?.sortedByDescending { it.name.removePrefix(prefix).toLongOrNull() ?: Long.MIN_VALUE }
             ?: return
         if (backups.size > maxBackups) {
+            val failedDeletes = mutableListOf<String>()
             backups.drop(maxBackups).forEach { old ->
-                try {
-                    old.delete()
+                val deleted = try {
+                    deleter(old) && !old.exists()
                 } catch (_: Exception) {
+                    false
                 }
+                if (!deleted) {
+                    failedDeletes.add(old.name)
+                }
+            }
+            val remaining = countBackups(parentDir, baseName)
+            if (failedDeletes.isNotEmpty() || remaining > maxBackups) {
+                throw IOException(
+                    "超额备份删除失败（失败文件: ${failedDeletes.joinToString(",")}，剩余备份数: $remaining/$maxBackups）"
+                )
+            }
+        }
+    }
+
+    internal fun applyStrictPermissions(
+        file: File,
+        commandRunner: (List<String>) -> Pair<Int, String> = ::runStrictCommand
+    ) {
+        val path = file.absolutePath
+        val commands = listOf(
+            "chmod" to listOf("/system/bin/chmod", DEFAULT_CHMOD_MODE, path),
+            "chown" to listOf("/system/bin/chown", DEFAULT_CHOWN_SPEC, path),
+            "restorecon" to listOf("/system/bin/restorecon", path)
+        )
+        for ((label, cmd) in commands) {
+            val (rc, output) = commandRunner(cmd)
+            if (rc != 0) {
+                throw IOException("$label 执行失败 (exitCode=$rc): ${output.take(200)}")
             }
         }
     }
 
     private fun defaultApplyPermissions(file: File) {
-        val path = file.absolutePath
-        runBestEffort(listOf("/system/bin/chmod", DEFAULT_CHMOD_MODE, path))
-        runBestEffort(listOf("/system/bin/chown", DEFAULT_CHOWN_SPEC, path))
-        runBestEffort(listOf("/system/bin/restorecon", path))
+        applyStrictPermissions(file, ::runStrictCommand)
     }
 
-    private fun runBestEffort(cmd: List<String>) {
-        try {
+    private fun runStrictCommand(cmd: List<String>): Pair<Int, String> {
+        return try {
             val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
-            proc.waitFor()
-        } catch (_: Exception) {
+            val out = proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }.trim()
+            val rc = proc.waitFor()
+            rc to out
+        } catch (e: Exception) {
+            -1 to (e.message ?: e.javaClass.simpleName)
         }
     }
 }

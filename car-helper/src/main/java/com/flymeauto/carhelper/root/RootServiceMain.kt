@@ -309,7 +309,14 @@ object RootServiceMain {
                         runExec(listOf("/system/bin/rm", "-f", tmpTarget))
                         val cpRes = runExec(listOf("/system/bin/cp", apkPath, tmpTarget))
                         if (cpRes.exitCode != 0) {
-                            return RootServiceResponse(ok = false, data = mapOf("dispatched" to "false"), exitCode = cpRes.exitCode, error = "复制到 /data/local/tmp 失败: ${cpRes.output}")
+                            runExec(listOf("/system/bin/rm", "-f", tmpTarget))
+                            val cleaned = !File(tmpTarget).exists()
+                            return RootServiceResponse(
+                                ok = false,
+                                data = mapOf("dispatched" to "false", "tmpCleanedUp" to cleaned.toString()),
+                                exitCode = cpRes.exitCode,
+                                error = "复制到 /data/local/tmp 失败: ${cpRes.output}"
+                            )
                         }
                         runExec(listOf("/system/bin/chmod", "0644", tmpTarget))
                     }
@@ -444,14 +451,57 @@ object RootServiceMain {
         }
     }
 
+    private const val MAX_EXEC_OUTPUT_BYTES = 512 * 1024
+
     private fun runExec(cmd: List<String>): LocalShellResult {
         return try {
             val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
-            val out = proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val out = proc.inputStream.use { inp -> readBoundedTail(inp, MAX_EXEC_OUTPUT_BYTES) }
             val rc = proc.waitFor()
             LocalShellResult(rc, out.trim())
         } catch (e: Exception) {
             LocalShellResult(-1, e.message ?: e.javaClass.simpleName)
         }
+    }
+
+    internal fun readBoundedTail(inp: java.io.InputStream, maxBytes: Int): String {
+        val ring = ByteArray(maxBytes.coerceAtLeast(1024))
+        var writePos = 0
+        var size = 0
+        var truncated = false
+        val buf = ByteArray(4096)
+        while (true) {
+            val n = inp.read(buf)
+            if (n < 0) break
+            if (n == 0) continue
+            if (n >= ring.size) {
+                truncated = true
+                System.arraycopy(buf, n - ring.size, ring, 0, ring.size)
+                writePos = 0
+                size = ring.size
+            } else {
+                if (size + n > ring.size) truncated = true
+                val first = minOf(n, ring.size - writePos)
+                System.arraycopy(buf, 0, ring, writePos, first)
+                writePos = (writePos + first) % ring.size
+                val second = n - first
+                if (second > 0) {
+                    System.arraycopy(buf, first, ring, 0, second)
+                    writePos = second
+                }
+                size = minOf(ring.size, size + n)
+            }
+        }
+        if (size == 0) return ""
+        val text = if (!truncated) {
+            String(ring, 0, size, Charsets.UTF_8)
+        } else {
+            val ordered = ByteArray(size)
+            val firstLen = ring.size - writePos
+            System.arraycopy(ring, writePos, ordered, 0, firstLen)
+            if (writePos > 0) System.arraycopy(ring, 0, ordered, firstLen, writePos)
+            "[输出已截断，仅保留最后 $size 字节]\n" + String(ordered, Charsets.UTF_8)
+        }
+        return text
     }
 }

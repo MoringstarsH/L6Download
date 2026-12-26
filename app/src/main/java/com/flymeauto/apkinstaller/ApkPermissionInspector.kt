@@ -43,12 +43,24 @@ data class ApkPermissionProfile(
             notificationListenerServices.isNotEmpty()
 
     /**
-     * 生成手机端首页「安装时赋予应用全部权限」开启时的精简中文摘要。
+     * S06: 生成手机端首页「安装时赋予应用全部权限」开启时的精简中文摘要，
+     * 明确区分车机自动授予项、高版本自动跳过项与高危手动开启项。
      */
-    fun formatGrantAllSummary(): String {
+    fun formatGrantAllSummary(targetCarApiLevel: Int = 30): String {
         val labels = linkedSetOf<String>()
+        var hasHigherApiPerms = false
         for (p in appOpsPermissions) {
+            val minApi = APPOPS_MIN_API[p.name] ?: 23
+            if (targetCarApiLevel > 0 && targetCarApiLevel < minApi) {
+                hasHigherApiPerms = true
+                continue
+            }
             APPOPS_DISPLAY_LABELS[p.name]?.let { labels.add(it) }
+        }
+        for (p in runtimePermissions) {
+            if (targetCarApiLevel > 0 && p.name in HIGH_API_RUNTIME_PERMS) {
+                hasHigherApiPerms = true
+            }
         }
         for (p in specialAdbPermissions) {
             SPECIAL_DISPLAY_LABELS[p]?.let { labels.add(it) }
@@ -63,21 +75,47 @@ data class ApkPermissionProfile(
             labels.add("通知监听服务")
         }
 
-        val manualSuffix = if (manualRequiredComponents.isNotEmpty()) {
-            val manualTypes = manualRequiredComponents.map { it.label }.distinct().joinToString("/")
-            "（${manualTypes}需手动开启）"
-        } else {
-            ""
+        val notes = mutableListOf<String>()
+        if (hasHigherApiPerms) {
+            notes.add("车机 API $targetCarApiLevel 不支持的高版本权限将自动跳过")
         }
+        if (manualRequiredComponents.isNotEmpty()) {
+            val manualTypes = manualRequiredComponents.map { it.label }.distinct().joinToString("/")
+            notes.add("${manualTypes}需手动开启")
+        }
+        val suffix = if (notes.isNotEmpty()) "（${notes.joinToString("；")}）" else ""
 
         return if (labels.isEmpty()) {
-            "该应用无额外高级权限声明$manualSuffix"
+            "该应用无额外高级权限声明$suffix"
         } else {
-            "将自动授予：${labels.joinToString("、")}$manualSuffix"
+            "将自动授予：${labels.joinToString("、")}$suffix"
         }
     }
 
     companion object {
+        private val APPOPS_MIN_API = mapOf(
+            "android.permission.SYSTEM_ALERT_WINDOW" to 23,
+            "android.permission.MANAGE_EXTERNAL_STORAGE" to 30,
+            "android.permission.WRITE_SETTINGS" to 23,
+            "android.permission.PACKAGE_USAGE_STATS" to 23,
+            "android.permission.REQUEST_INSTALL_PACKAGES" to 26,
+            "android.permission.POST_NOTIFICATIONS" to 23,
+            "android.permission.SCHEDULE_EXACT_ALARM" to 31
+        )
+
+        private val HIGH_API_RUNTIME_PERMS = setOf(
+            "android.permission.BLUETOOTH_SCAN",
+            "android.permission.BLUETOOTH_CONNECT",
+            "android.permission.BLUETOOTH_ADVERTISE",
+            "android.permission.UWB_RANGING",
+            "android.permission.READ_MEDIA_IMAGES",
+            "android.permission.READ_MEDIA_VIDEO",
+            "android.permission.READ_MEDIA_AUDIO",
+            "android.permission.NEARBY_WIFI_DEVICES",
+            "android.permission.BODY_SENSORS_BACKGROUND",
+            "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
+        )
+
         private val APPOPS_DISPLAY_LABELS = mapOf(
             "android.permission.SYSTEM_ALERT_WINDOW" to "悬浮窗",
             "android.permission.MANAGE_EXTERNAL_STORAGE" to "所有文件访问",

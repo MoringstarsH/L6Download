@@ -228,6 +228,10 @@ object RemotePermissionGrantRunner {
         val skipped = items.count { it.status == "SKIPPED_UNSUPPORTED" }
         val manual = items.count { it.status == "MANUAL_REQUIRED" }
         val failed = items.count { it.status == "FAILED" }
+        val boundedItems = items.take(MAX_REPORT_ITEMS).map { item ->
+            if (item.detail.length > MAX_DETAIL_CHARS) item.copy(detail = item.detail.take(MAX_DETAIL_CHARS - 3) + "...") else item
+        }
+        val truncSuffix = if (items.size > MAX_REPORT_ITEMS) "（明细已截断，仅保留前 $MAX_REPORT_ITEMS 项）" else ""
         val summary = buildString {
             if (items.isEmpty()) {
                 append("该应用无额外权限需授予")
@@ -240,6 +244,7 @@ object RemotePermissionGrantRunner {
             if (needsRestartHint) {
                 append("；部分特殊权限需重启目标应用生效")
             }
+            if (truncSuffix.isNotEmpty()) append(truncSuffix)
         }
         log("[权限] $pkg 赋权完成：$summary")
         return PermissionGrantReportSummary(
@@ -250,9 +255,12 @@ object RemotePermissionGrantRunner {
             failedCount = failed,
             needsAppRestartHint = needsRestartHint,
             summary = summary,
-            items = items
+            items = boundedItems
         )
     }
+
+    private const val MAX_REPORT_ITEMS = 128
+    private const val MAX_DETAIL_CHARS = 240
 
     private fun isRuntimeSupportedOnApi(permission: String, apiLevel: Int): Boolean = when {
         permission in API34_PLUS_RUNTIME_PERMS -> apiLevel >= 34

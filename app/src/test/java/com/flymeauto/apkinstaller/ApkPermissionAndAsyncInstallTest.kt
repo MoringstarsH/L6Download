@@ -348,7 +348,6 @@ class ApkPermissionAndAsyncInstallTest {
                         apkSize = apkBytes.size.toLong(),
                         userId = "0",
                         cleanupAfterInstall = true,
-                        helperToken = token,
                         helperPairing = pairing,
                         grantAllPermissions = true,
                         onProgressStatus = { stages.add(it) }
@@ -411,7 +410,6 @@ class ApkPermissionAndAsyncInstallTest {
                         apkSize = 256L,
                         userId = "0",
                         cleanupAfterInstall = true,
-                        helperToken = token,
                         helperPairing = boundPairing
                     )
                 )
@@ -445,8 +443,9 @@ class ApkPermissionAndAsyncInstallTest {
             }
             try {
                 val client = CarHelperClient()
+                val pairing = CarHelperPairing("127.0.0.1", port, "a".repeat(64), "dev_redir", 1000L)
                 try {
-                    client.status("127.0.0.1", port, "a".repeat(64))
+                    client.status("127.0.0.1", port, pairing)
                     fail("302 重定向必须被拒绝")
                 } catch (e: CarHelperApiException) {
                     assertEquals(302, e.statusCode)

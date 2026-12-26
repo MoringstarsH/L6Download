@@ -297,6 +297,9 @@ class AppPermissionGrantEngine(
         val manual = items.count { it.status == PermissionGrantStatus.MANUAL_REQUIRED }
         val failed = items.count { it.status == PermissionGrantStatus.FAILED }
 
+        val boundedItems = boundReportItems(items)
+        val truncatedNote = if (items.size > MAX_REPORT_ITEMS) "（明细已截断，仅保留前 $MAX_REPORT_ITEMS 项）" else ""
+
         val summary = buildString {
             if (items.isEmpty()) {
                 append("该应用无额外权限需授予")
@@ -309,12 +312,15 @@ class AppPermissionGrantEngine(
             if (needsRestartHint) {
                 append("；部分特殊权限需重启目标应用生效")
             }
+            if (truncatedNote.isNotEmpty()) {
+                append(truncatedNote)
+            }
         }
 
         log("[权限] $pkg 赋权汇总：$summary")
         return PermissionGrantReport(
             packageName = pkg,
-            items = items,
+            items = boundedItems,
             needsAppRestartHint = needsRestartHint,
             summary = summary
         )
@@ -413,6 +419,57 @@ class AppPermissionGrantEngine(
             "android.permission.UWB_RANGING",
             PERM_POST_NOTIFICATIONS
         )
+
+        const val MAX_REPORT_ITEMS = 128
+        const val MAX_ITEM_DETAIL_CHARS = 240
+
+        fun boundReportItems(items: List<PermissionGrantItem>): List<PermissionGrantItem> {
+            val trimmed = items.take(MAX_REPORT_ITEMS).map { item ->
+                if (item.detail.length > MAX_ITEM_DETAIL_CHARS) {
+                    item.copy(detail = item.detail.take(MAX_ITEM_DETAIL_CHARS - 3) + "...")
+                } else {
+                    item
+                }
+            }
+            return trimmed
+        }
+
+        /**
+         * S21: 统一校验单个权限是否属于受控策略白名单（运行时危险权限或受控特殊 ADB 权限），
+         * 严禁授予破坏性或策略外权限。
+         */
+        fun isPermissionAllowedByPolicy(permission: String): Boolean {
+            if (permission in FORBIDDEN_DESTRUCTIVE_PERMISSIONS) return false
+            return permission in RUNTIME_DANGEROUS_PERMISSIONS || permission in SPECIAL_ADB_WHITELIST
+        }
+
+        /**
+         * S21: 独立 /api/v1/permission/grant 接口复用本引擎的白名单、APK 实际 <uses-permission> 声明与 user 0 校验。
+         * 返回 null 表示校验通过，否则返回拒绝原因。
+         */
+        fun validateSinglePermissionGrant(
+            permission: String,
+            currentUser: String?,
+            declaredPermissions: Set<String>?,
+            permissionExistsOnDevice: Boolean = true
+        ): String? {
+            if (currentUser?.trim() != "0") {
+                return "当前车机用户为 ${currentUser ?: "未知"}，仅允许操作用户 0"
+            }
+            if (!isPermissionAllowedByPolicy(permission)) {
+                return "权限不在受控策略白名单内，已拒绝授予: $permission"
+            }
+            if (declaredPermissions == null) {
+                return "无法核验目标应用已安装的 <uses-permission> 清单声明，已拒绝授予: $permission"
+            }
+            if (permission !in declaredPermissions) {
+                return "目标应用未在 <uses-permission> 中声明该权限，已拒绝授予: $permission"
+            }
+            if (permission in RUNTIME_DANGEROUS_PERMISSIONS && !permissionExistsOnDevice) {
+                return "当前车机系统不支持该运行时权限: $permission"
+            }
+            return null
+        }
 
         fun isPermissionGrantedInDump(dumpOutput: String, permission: String): Boolean {
             return GrantSafety.granted(dumpOutput, permission)

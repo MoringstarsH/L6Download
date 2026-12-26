@@ -25,7 +25,7 @@ jobs:
         run: |
           DISALLOWED="$(printf '%s%s' 'ev' 'cc')"
           set +e
-          grep -rni "$DISALLOWED" app/ car-helper/ README.md .github/
+          grep -rni "$DISALLOWED" app/ car-helper/ shared/ README.md .github/
           rc=$?
           set -e
           if [ "$rc" -eq 0 ]; then
@@ -37,23 +37,30 @@ jobs:
           fi
       - name: Run unit tests and standalone :app:assembleDebug (auto-embeds :car-helper APK)
         run: ./gradlew :app:testDebugUnitTest :car-helper:testDebugUnitTest :app:assembleDebug --stacktrace
-      - name: Verify dual-module assemble command and embedded L6Helper APK
+      - name: Verify dual-module assemble command and embedded L6Helper APK byte-for-byte SHA-256
         run: |
           ./gradlew :app:assembleDebug :car-helper:assembleDebug --stacktrace
           unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -q "assets/embedded/l6helper.apk"
           unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -q "assets/embedded/l6helper-meta.json"
           META="$(unzip -p app/build/outputs/apk/debug/app-debug.apk assets/embedded/l6helper-meta.json)"
           echo "$META"
-          echo "$META" | grep -q '"versionName": "1.1.0"'
-          echo "$META" | grep -q '"versionCode": 4'
+          echo "$META" | grep -q '"versionName": "1.1.1"'
+          echo "$META" | grep -q '"versionCode": 5'
+          EMBEDDED_SHA="$(unzip -p app/build/outputs/apk/debug/app-debug.apk assets/embedded/l6helper.apk | sha256sum | awk '{print $1}')"
+          STANDALONE_SHA="$(sha256sum car-helper/build/outputs/apk/debug/car-helper-debug.apk | awk '{print $1}')"
+          echo "Embedded L6Helper SHA-256:   $EMBEDDED_SHA"
+          echo "Standalone L6Helper SHA-256: $STANDALONE_SHA"
+          test -n "$EMBEDDED_SHA"
+          test "$EMBEDDED_SHA" = "$STANDALONE_SHA"
+          echo "$META" | grep -q "\"sha256\": \"$STANDALONE_SHA\""
       - uses: actions/upload-artifact@v4
         with:
-          name: L6Download-v1.7.0-debug-apk
+          name: L6Download-v1.7.1-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: L6Helper-v1.1.0-debug-apk
+          name: L6Helper-v1.1.1-debug-apk
           path: car-helper/build/outputs/apk/debug/car-helper-debug.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

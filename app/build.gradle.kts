@@ -69,14 +69,22 @@ abstract class EmbedCarHelperApkTask : DefaultTask() {
                 "Car-helper applicationId mismatch: expected=${expectedPackageName.get()}, actual=${builtArtifacts.applicationId}"
             )
         }
-        if (element.versionName != null && element.versionName != expectedVersionName.get()) {
+        val actualVersionName = element.versionName?.takeIf { it.isNotBlank() }
+            ?: throw GradleException(
+                "Car-helper APK artifact metadata is missing versionName in ${sourceDir.absolutePath}"
+            )
+        if (actualVersionName != expectedVersionName.get()) {
             throw GradleException(
-                "Car-helper versionName mismatch: expected=${expectedVersionName.get()}, actual=${element.versionName}"
+                "Car-helper versionName mismatch: expected=${expectedVersionName.get()}, actual=$actualVersionName"
             )
         }
-        if (element.versionCode != null && element.versionCode != expectedVersionCode.get()) {
+        val actualVersionCode = element.versionCode
+            ?: throw GradleException(
+                "Car-helper APK artifact metadata is missing versionCode in ${sourceDir.absolutePath}"
+            )
+        if (actualVersionCode != expectedVersionCode.get()) {
             throw GradleException(
-                "Car-helper versionCode mismatch: expected=${expectedVersionCode.get()}, actual=${element.versionCode}"
+                "Car-helper versionCode mismatch: expected=${expectedVersionCode.get()}, actual=$actualVersionCode"
             )
         }
 
@@ -135,9 +143,12 @@ val hasReleaseSigning = !releaseStoreFilePath.isNullOrBlank() &&
 
 val carHelperProject = project(":car-helper")
 val carHelperAndroid = carHelperProject.extensions.getByType(ApplicationExtension::class.java)
-val carHelperPackageName = carHelperAndroid.defaultConfig.applicationId ?: "com.flymeauto.carhelper"
-val carHelperVersionName = carHelperAndroid.defaultConfig.versionName ?: "1.1.0"
-val carHelperVersionCode = carHelperAndroid.defaultConfig.versionCode ?: 4
+val carHelperPackageName = carHelperAndroid.defaultConfig.applicationId?.takeIf { it.isNotBlank() }
+    ?: throw GradleException(":car-helper defaultConfig.applicationId is missing")
+val carHelperVersionName = carHelperAndroid.defaultConfig.versionName?.takeIf { it.isNotBlank() }
+    ?: throw GradleException(":car-helper defaultConfig.versionName is missing")
+val carHelperVersionCode = carHelperAndroid.defaultConfig.versionCode
+    ?: throw GradleException(":car-helper defaultConfig.versionCode is missing")
 
 android {
     sourceSets.getByName("main").java.srcDir(rootProject.file("shared/src/main/kotlin"))
@@ -148,8 +159,8 @@ android {
         applicationId = "com.flymeauto.apkinstaller"
         minSdk = 24
         targetSdk = 34
-        versionCode = 14
-        versionName = "1.7.0"
+        versionCode = 15
+        versionName = "1.7.1"
     }
 
     signingConfigs {

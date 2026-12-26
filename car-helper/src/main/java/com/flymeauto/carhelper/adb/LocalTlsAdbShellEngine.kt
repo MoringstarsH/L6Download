@@ -241,35 +241,117 @@ class LibAdbTlsTransport(
     }
 
     companion object {
+        const val MAX_SHELL_OUTPUT_BYTES = 512 * 1024
+
         /**
-         * 读取 shell 流直到收到带随机 marker 的 rc 行或 EOF。
+         * S22: 增量扫描带随机 marker 的退出码行（O(N) 线性扫描，避免每 4 KiB 全量重解码的近平方开销），
+         * 同时对缓存输出施加硬上限，超限时保留有界诊断尾部并标注截断。
          *
          * libadb-android 3.1.1 的 AdbStream.read() 在对端正常发送 CLSE 关闭流时，
          * 若读线程正在等待下一次 read，会抛 IOException("Stream closed.") 而不是返回 -1。
-         * 这里一旦读到完整的 marker 行就立即停止读取并由调用方关闭流，避免再进入
-         * “等 EOF → 撞上 CLSE” 的竞态；若异常发生前 marker 已完整到达，也按正常 EOF 处理。
+         * 这里一旦在增量窗口中匹配到完整 marker 行就立即停止读取；若异常发生前 marker 已完整到达，也按正常 EOF 处理。
          */
-        internal fun readShellOutput(input: InputStream, marker: String): String {
-            val out = ByteArrayOutputStream()
+        internal fun readShellOutput(
+            input: InputStream,
+            marker: String,
+            maxBytes: Int = MAX_SHELL_OUTPUT_BYTES
+        ): String {
+            val safeMax = maxBytes.coerceAtLeast(marker.length + 128)
+            val tailRing = BoundedTailBuffer(safeMax)
             val buf = ByteArray(4096)
-            val markerLine = Regex("""(?:^|\n)${Regex.escape(marker)}\d+\r?\n""")
+            val overlapLimit = marker.length + 32
+            var prevTail = ByteArray(0)
+            var totalRead = 0L
+
+            val markerAtStartOrNewline = Regex("""(?:^|\n)${Regex.escape(marker)}\d+\r?\n""")
+            val markerAfterNewline = Regex("""\n${Regex.escape(marker)}\d+\r?\n""")
+
             while (true) {
                 val n = try {
                     input.read(buf)
                 } catch (e: IOException) {
-                    if (isStreamClosedException(e) && hasShellMarker(out.toString("UTF-8"), marker)) {
+                    val snapshot = tailRing.toUtf8String()
+                    if (isStreamClosedException(e) && hasShellMarker(snapshot, marker)) {
                         break
                     }
                     throw e
                 }
                 if (n < 0) break
                 if (n == 0) continue
-                out.write(buf, 0, n)
-                if (markerLine.containsMatchIn(out.toString("UTF-8"))) {
+
+                tailRing.append(buf, 0, n)
+
+                // 仅拼接上次重叠尾部 + 本次新块进行增量匹配（至多 overlapLimit + 4096 字节）
+                val scanBytes = ByteArray(prevTail.size + n)
+                System.arraycopy(prevTail, 0, scanBytes, 0, prevTail.size)
+                System.arraycopy(buf, 0, scanBytes, prevTail.size, n)
+                val scanStr = String(scanBytes, Charsets.UTF_8)
+                val matcher = if (totalRead == 0L) markerAtStartOrNewline else markerAfterNewline
+                totalRead += n
+
+                if (matcher.containsMatchIn(scanStr)) {
                     break
                 }
+
+                val keepLen = minOf(overlapLimit, scanBytes.size)
+                prevTail = scanBytes.copyOfRange(scanBytes.size - keepLen, scanBytes.size)
             }
-            return out.toString("UTF-8")
+
+            val content = tailRing.toUtf8String()
+            return if (tailRing.wasTruncated) {
+                "[输出已截断，仅保留最后 ${tailRing.size} 字节]\n$content"
+            } else {
+                content
+            }
+        }
+
+        private class BoundedTailBuffer(private val capacity: Int) {
+            private val ring = ByteArray(capacity)
+            private var writePos = 0
+            var size: Int = 0
+                private set
+            var wasTruncated: Boolean = false
+                private set
+
+            fun append(src: ByteArray, offset: Int, len: Int) {
+                if (len <= 0) return
+                var srcOff = offset
+                var remaining = len
+                if (remaining >= capacity) {
+                    wasTruncated = true
+                    srcOff += (remaining - capacity)
+                    System.arraycopy(src, srcOff, ring, 0, capacity)
+                    writePos = 0
+                    size = capacity
+                    return
+                }
+                if (size + remaining > capacity) {
+                    wasTruncated = true
+                }
+                val firstPart = minOf(remaining, capacity - writePos)
+                System.arraycopy(src, srcOff, ring, writePos, firstPart)
+                writePos = (writePos + firstPart) % capacity
+                val secondPart = remaining - firstPart
+                if (secondPart > 0) {
+                    System.arraycopy(src, srcOff + firstPart, ring, 0, secondPart)
+                    writePos = secondPart
+                }
+                size = minOf(capacity, size + remaining)
+            }
+
+            fun toUtf8String(): String {
+                if (size == 0) return ""
+                if (!wasTruncated) {
+                    return String(ring, 0, size, Charsets.UTF_8)
+                }
+                val ordered = ByteArray(size)
+                val firstLen = capacity - writePos
+                System.arraycopy(ring, writePos, ordered, 0, firstLen)
+                if (writePos > 0) {
+                    System.arraycopy(ring, 0, ordered, firstLen, writePos)
+                }
+                return String(ordered, Charsets.UTF_8)
+            }
         }
 
         internal fun parseMarkedShellResult(raw: String, marker: String): LocalShellResult {

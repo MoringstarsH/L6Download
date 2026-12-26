@@ -173,9 +173,14 @@ object CarHelperUiFormatter {
         val hasAddress = effectiveHost.isNotBlank()
         val addressSummary = if (hasAddress) effectiveHost else "未设置，点击前往选择车机"
 
+        val lacksModernCapabilities = effectiveStatus != null &&
+            (!effectiveStatus.capabilities.asyncInstall || !effectiveStatus.capabilities.grantAllPermissions)
+
         val upgradeNotice = when {
             targetMismatch ->
                 "可先部署插件，已部署的车机可直接输入新配对码"
+            lacksModernCapabilities ->
+                "当前车机插件版本较旧（缺少异步队列/全量赋权能力），请先一键升级至 v${embeddedVersion ?: "最新"}"
             shouldOfferUpgrade(embeddedVersion, remoteVersion) ->
                 "内置插件已更新至 v$embeddedVersion，建议一键升级"
             else ->

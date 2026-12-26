@@ -3,6 +3,7 @@ package com.flymeauto.apkinstaller
 import android.content.Context
 import dadb.Dadb
 import java.io.BufferedReader
+import java.io.Closeable
 import java.io.InputStreamReader
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -10,6 +11,7 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
 import java.util.concurrent.Callable
+import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
 
 data class DeviceIpv6Entry(
@@ -267,6 +269,7 @@ object HotspotIpv6Scanner {
 
     /**
      * 测试目标 IPv6/IPv4 地址与端口是否正常连接（TCP 握手测速 + 协议层握手与实际响应校验）。
+     * S15: 全部连接句柄纳入统一取消范围，取消时立即关闭阻塞 Socket/HTTP/Telnet/ADB。
      */
     fun testConnection(
         context: Context,
@@ -274,8 +277,12 @@ object HotspotIpv6Scanner {
         rawHost: String,
         port: Int,
         log: (String) -> Unit,
-        onCarHelperUnauthorized: ((String) -> Unit)? = null
+        onCarHelperUnauthorized: ((String) -> Unit)? = null,
+        isCancelled: () -> Boolean = { false },
+        onResourceOpened: (Closeable) -> Unit = {},
+        onResourceClosed: (Closeable) -> Unit = {}
     ): Boolean {
+        if (isCancelled()) throw CancellationException("连接测试已取消")
         val cleanHost = LocalApkHttpServer.normalizeHost(rawHost)
         val ipVer = if (LocalApkHttpServer.isIpv6(cleanHost)) "IPv6" else "IPv4"
         val display = "${LocalApkHttpServer.formatHostForUrl(cleanHost)}:$port"
@@ -298,27 +305,46 @@ object HotspotIpv6Scanner {
 
         val startMs = System.currentTimeMillis()
         try {
-            Socket().use { s ->
-                s.connect(InetSocketAddress(addr, port), 5000)
+            if (isCancelled()) throw CancellationException("连接测试已取消")
+            val tcpSocket = Socket()
+            onResourceOpened(tcpSocket)
+            try {
+                tcpSocket.use { s ->
+                    s.connect(InetSocketAddress(addr, port), 5000)
+                }
+            } finally {
+                onResourceClosed(tcpSocket)
             }
             val rtt = System.currentTimeMillis() - startMs
             log("[测试] ✅ TCP 端口 $port 连通正常！耗时 ${rtt} ms")
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
+            if (isCancelled()) throw CancellationException("连接测试已取消")
             log("[测试] ❌ TCP 连接失败: ${e.javaClass.simpleName}: ${e.message}")
             log("[排查] 请确认：1) 车机已连上本机热点或同一 Wi-Fi；2) 车机 IPv6 未变化；3) 端口 $port 已开启。")
             return false
         }
 
+        if (isCancelled()) throw CancellationException("连接测试已取消")
         return when (mode) {
             ConnectionMode.CAR_HELPER -> {
                 try {
                     val client = CarHelperClient()
-                    val health = client.health(cleanHost, port)
+                    val health = client.health(
+                        rawHost = cleanHost,
+                        port = port,
+                        onConnectionOpened = onResourceOpened,
+                        onConnectionClosed = onResourceClosed
+                    )
                     if (health.service != "l6helper") {
                         log("[测试] ⚠️ 端口 $port 可达，但返回服务标识不匹配 (${health.service})。")
                         return false
                     }
-                    log("[测试] ✅ 车机插件健康检查通过：L6Helper v${health.pluginVersion} (协议 v${health.protocolVersion})")
+                    log("[测试] ✅ 车机插件健康检查通过：L6Helper v${health.pluginVersion} (协议 v${health.protocolVersion}, API v${health.apiVersion})")
+                    if (!health.capabilities.asyncInstall || !health.capabilities.grantAllPermissions) {
+                        log("[测试] ⚠️ 检测到车机插件版本较旧，建议前往「车机插件」一键升级至新版 L6Helper。")
+                    }
                     val saved = CarHelperStore(context).load()
                     if (saved != null && saved.token.length >= 32) {
                         if (!saved.matchesTarget(cleanHost, port)) {
@@ -326,9 +352,19 @@ object HotspotIpv6Scanner {
                             return false
                         }
                         try {
-                            val st = client.status(cleanHost, port, saved.token)
-                            log("[测试] ✅ 已配对凭证校验通过！\n${st.toDisplaySummary()}")
+                            val st = client.status(
+                                rawHost = cleanHost,
+                                port = port,
+                                pairing = saved,
+                                onConnectionOpened = onResourceOpened,
+                                onConnectionClosed = onResourceClosed
+                            )
+                            log("[测试] ✅ 已配对凭证与设备身份校验通过！\n${st.toDisplaySummary()}")
                             true
+                        } catch (e: CarHelperIdentityMismatchException) {
+                            onCarHelperUnauthorized?.invoke(e.message ?: "车机设备身份不匹配，请重新配对")
+                            log("[测试] 🚫 ${e.message}")
+                            false
                         } catch (e: CarHelperApiException) {
                             if (e.statusCode == 401) {
                                 onCarHelperUnauthorized?.invoke("配对凭证已失效，请重新配对")
@@ -340,21 +376,27 @@ object HotspotIpv6Scanner {
                         log("[测试] ℹ️ 插件服务可达，尚未配对；请前往「更多能力 → 车机插件」输入车机屏幕 6 位配对码完成绑定。")
                         true
                     }
+                } catch (ce: CancellationException) {
+                    throw ce
                 } catch (e: Exception) {
+                    if (isCancelled()) throw CancellationException("连接测试已取消")
                     log("[测试] ❌ 车机插件健康检查失败: ${e.message}")
                     false
                 }
             }
 
             ConnectionMode.TELNET_HTTP -> {
+                val telnet = TelnetClient(cleanHost, port, connectTimeoutMs = 5000)
+                onResourceOpened(telnet)
                 try {
-                    TelnetClient(cleanHost, port, connectTimeoutMs = 5000).use { telnet ->
-                        telnet.connect { banner ->
+                    telnet.use { tc ->
+                        tc.connect { banner ->
                             if (banner.isNotBlank()) {
                                 log("[测试] Telnet 欢迎响应: ${banner.lines().firstOrNull().orEmpty()}")
                             }
                         }
-                        val res = telnet.exec("id", timeoutMs = 8000) { line ->
+                        if (isCancelled()) throw CancellationException("连接测试已取消")
+                        val res = tc.exec("id", timeoutMs = 8000) { line ->
                             log("[车机] $line")
                         }
                         if (verifyTelnetTestResponse(res.exitCode, res.output)) {
@@ -365,18 +407,29 @@ object HotspotIpv6Scanner {
                             false
                         }
                     }
+                } catch (ce: CancellationException) {
+                    throw ce
                 } catch (e: Exception) {
+                    if (isCancelled()) throw CancellationException("连接测试已取消")
                     log("[测试] ⚠️ TCP 端口已通，但 Telnet 协议交互失败: ${e.message}")
                     false
+                } finally {
+                    onResourceClosed(telnet)
                 }
             }
 
             ConnectionMode.ADB -> {
+                var dadbHandle: Closeable? = null
                 try {
                     val keyPair = AdbIdentityStore.loadOrGenerateCarAdbKeyPair(context, log)
+                    if (isCancelled()) throw CancellationException("连接测试已取消")
                     log("[测试] 正在验证 ADB 密钥握手（如车机弹窗请点允许）...")
-                    Dadb.create(cleanHost, port, keyPair).use { dadb ->
-                        val resp = dadb.shell("echo ADB_OK && id")
+                    val conn = Dadb.create(cleanHost, port, keyPair)
+                    val handle = Closeable { conn.close() }
+                    dadbHandle = handle
+                    onResourceOpened(handle)
+                    conn.use { d ->
+                        val resp = d.shell("echo ADB_OK && id")
                         val out = resp.allOutput.trim()
                         out.lines().forEach { line ->
                             if (line.isNotBlank()) log("[车机] $line")
@@ -389,9 +442,14 @@ object HotspotIpv6Scanner {
                             false
                         }
                     }
+                } catch (ce: CancellationException) {
+                    throw ce
                 } catch (e: Exception) {
+                    if (isCancelled()) throw CancellationException("连接测试已取消")
                     log("[测试] ⚠️ TCP $port 已通，但 ADB 认证/握手失败: ${e.message}")
                     false
+                } finally {
+                    dadbHandle?.let { onResourceClosed(it) }
                 }
             }
         }

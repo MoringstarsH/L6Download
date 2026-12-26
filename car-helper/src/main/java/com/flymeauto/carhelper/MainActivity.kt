@@ -268,7 +268,16 @@ class MainActivity : AppCompatActivity() {
             .setTitle("撤销所有已配对手机？")
             .setMessage("撤销后，所有已绑定的手机端 L6Download 需要重新输入车机 6 位配对码才能连接。")
             .setNegativeButton("取消", null)
-            .setPositiveButton("一键撤销") { _, _ -> runtime.revokeAllPairedDevices() }
+            .setPositiveButton("一键撤销") { _, _ ->
+                if (!runtime.revokeAllPairedDevices()) {
+                    AlertDialog.Builder(this)
+                        .setTitle("撤销配对失败")
+                        .setMessage("配对凭证写盘失败，原有已配对设备仍然有效，请检查车机存储状态后重试。")
+                        .setNegativeButton("关闭", null)
+                        .setPositiveButton("重试") { _, _ -> confirmRevokeAll() }
+                        .show()
+                }
+            }
             .show()
     }
 

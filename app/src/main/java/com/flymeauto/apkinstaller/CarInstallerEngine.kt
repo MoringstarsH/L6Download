@@ -51,12 +51,12 @@ data class InstallConfig(
     val cleanupAfterInstall: Boolean,
     val preferredIface: String? = null,
     val phoneIpManuallyEdited: Boolean = false,
-    val helperToken: String? = null,
     val apkFile: File? = null,
     val snapshotSha: String? = null,
     val grantAllPermissions: Boolean = false,
     val apkPermissionProfile: ApkPermissionProfile? = null,
     val helperPairing: CarHelperPairing? = null,
+    val helperStatus: CarHelperStatus? = null,
     val onUnauthorized: (() -> Unit)? = null,
     val onProgressStatus: ((String) -> Unit)? = null
 )
@@ -247,8 +247,20 @@ class CarInstallerEngine internal constructor(
     }
 
     private fun runCarHelperFlow(config: InstallConfig): InstallExecutionResult {
+        // S01: 移除无 pairing 的裸 token 路径，强制使用已绑定目标与身份的 CarHelperPairing
         val pairing = config.helperPairing
-        if (pairing != null && !pairing.matchesTarget(config.carIp, config.carPort)) {
+        if (pairing == null || pairing.token.trim().length < 32) {
+            val msg = "尚未与车机插件完成配对，请先在「更多能力 → 车机插件（L6Helper）」输入 6 位配对码完成绑定。"
+            log("[插件] ❌ $msg")
+            return InstallExecutionResult(
+                outcome = InstallOutcome.FAILED,
+                stage = InstallStage.CONNECT,
+                message = msg,
+                remotePath = null,
+                installInvoked = false
+            )
+        }
+        if (!pairing.matchesTarget(config.carIp, config.carPort)) {
             val msg = "目标地址已变更（已配对 ${pairing.host}:${pairing.port}，当前 ${config.carIp}:${config.carPort}），已禁止携带旧凭证发送请求，请重新配对。"
             log("[插件] 🚫 $msg")
             return InstallExecutionResult(
@@ -260,26 +272,32 @@ class CarInstallerEngine internal constructor(
             )
         }
 
-        val token = (pairing?.token ?: config.helperToken)?.trim().orEmpty()
-        if (token.length < 32) {
-            val msg = "尚未与车机插件完成配对，请先在「更多能力 → 车机插件（L6Helper）」输入 6 位配对码完成绑定。"
-            log("[插件] ❌ $msg")
-            return InstallExecutionResult(
-                outcome = InstallOutcome.FAILED,
-                stage = InstallStage.CONNECT,
-                message = msg,
-                remotePath = null,
-                installInvoked = false
-            )
+        // S14: 若已知车机插件能力集过旧，明确提示先升级插件
+        val knownStatus = config.helperStatus
+        if (knownStatus != null) {
+            if (!knownStatus.capabilities.asyncInstall ||
+                (config.grantAllPermissions && !knownStatus.capabilities.grantAllPermissions)
+            ) {
+                val msg = "当前车机插件版本过旧（v${knownStatus.pluginVersion}），不支持异步安装队列或全量权限授予，请先前往「车机插件」一键升级至新版 L6Helper。"
+                log("[插件] ⚠️ $msg")
+                return InstallExecutionResult(
+                    outcome = InstallOutcome.FAILED,
+                    stage = InstallStage.CONNECT,
+                    message = msg,
+                    remotePath = null,
+                    installInvoked = false
+                )
+            }
         }
 
+        val token = pairing.token.trim()
         onSecretRegistered(token)
         try {
             checkNotCancelled()
             val res = carHelperClient.installApk(
                 rawHost = config.carIp,
                 port = config.carPort,
-                token = token,
+                pairing = pairing,
                 apkName = config.apkName,
                 openStream = { openApkStream(config) },
                 expectedSha256 = config.snapshotSha,
@@ -288,7 +306,8 @@ class CarInstallerEngine internal constructor(
                 log = log,
                 onStageUpdate = { stageText -> config.onProgressStatus?.invoke(stageText) },
                 onConnectionOpened = onResourceOpened,
-                onConnectionClosed = onResourceClosed
+                onConnectionClosed = onResourceClosed,
+                onUnauthorized = config.onUnauthorized
             )
             if (res.output.isNotBlank()) {
                 res.output.lines().forEach { line ->
@@ -350,6 +369,17 @@ class CarInstallerEngine internal constructor(
             }
         } catch (ce: CancellationException) {
             throw ce
+        } catch (e: CarHelperIdentityMismatchException) {
+            config.onUnauthorized?.invoke()
+            val msg = e.message ?: "车机设备身份不匹配，已拒绝发送或继续使用旧配对凭证，请重新配对。"
+            log("[插件] 🚫 $msg")
+            return InstallExecutionResult(
+                outcome = InstallOutcome.FAILED,
+                stage = InstallStage.CONNECT,
+                message = msg,
+                remotePath = null,
+                installInvoked = false
+            )
         } catch (e: CarHelperApiException) {
             if (e.statusCode == 401) {
                 config.onUnauthorized?.invoke()
@@ -507,7 +537,13 @@ class CarInstallerEngine internal constructor(
     }
 
     private fun runTelnetHttpFlow(config: InstallConfig, remoteApkPath: String): InstallExecutionResult {
-        val rawPhoneIp = if (config.phoneIp.isNotBlank()) {
+        // T04: 在 trim / 去括号前检查用户原始 phoneIp 输入，拒绝单边括号与首尾控制字符
+        val rawPhoneIp = if (config.phoneIp.isNotEmpty()) {
+            if (!LocalApkHttpServer.isValidNumericIpLiteral(config.phoneIp)) {
+                val msg = "手机回传地址格式非法（仅允许纯数字 IPv4/IPv6，禁止单边括号、控制字符与特殊符号）：${config.phoneIp}"
+                log("[网络] ❌ $msg")
+                return InstallExecutionResult(InstallOutcome.FAILED, InstallStage.CONNECT, msg, remoteApkPath, installInvoked = false)
+            }
             LocalApkHttpServer.normalizeHost(config.phoneIp)
         } else {
             val (detected, reason) = localIpResolver(config.carIp, config.preferredIface)
@@ -880,37 +916,98 @@ class CarInstallerEngine internal constructor(
             InstallOutcome.CANCELLED -> log("[结果] 任务已取消。")
         }
 
-        // 4.5 勾选「赋予应用全部权限」时，Telnet / ADB 兜底通道同步执行 5 类分类赋权 + 回读验证
+        // 4.5 & 5 (S07): 安装成功后权限授予若断线/异常/取消，必须保留“安装已成功”事实、单独记录赋权中断，并在 finally 中完成并核实临时包清理
         var permissionReport: PermissionGrantReportSummary? = null
-        if (verdict == InstallOutcome.SUCCESS && config.grantAllPermissions) {
-            val profile = config.apkPermissionProfile
-            if (profile != null && config.snapshotSha != null &&
-                installedMatches(profile.packageName, config.snapshotSha, runShell)) {
-                log("[权限] 开始按 APK 清单 (${profile.packageName}) 逐项授予声明权限并回读校验 ...")
-                config.onProgressStatus?.invoke("正在赋予应用权限并回读...")
-                permissionReport = RemotePermissionGrantRunner.grantAllDeclared(
-                    profile = profile,
-                    userId = effectiveUser,
-                    runShell = runShell,
-                    log = log
-                )
-                for (item in permissionReport.items) {
-                    log("  - [${item.category}] ${item.name}: ${item.status} (${item.detail})")
-                }
-            } else {
-                log("[权限] ⚠️ 清单缺失或系统安装包摘要核对失败，跳过高级权限自动授予（基础运行时权限已通过 -g 授予）。")
-            }
-        }
-
-        // 5. 独立执行并核对清理结果（不影响已确认的安装结果）
         var cleanupAttempted = false
         var cleanupSucceeded: Boolean? = null
-        if (config.cleanupAfterInstall) {
-            if (verdict == InstallOutcome.UNCERTAIN) {
-                log("[清理] 安装结果未确认，为防止车机仍在读取临时文件，已保留 $remoteApkPath。")
-            } else {
-                cleanupAttempted = true
-                cleanupSucceeded = attemptSafeCleanup(config, remoteApkPath, runShell, reason = "安装后清理")
+        try {
+            if (verdict == InstallOutcome.SUCCESS && config.grantAllPermissions) {
+                val profile = config.apkPermissionProfile
+                try {
+                    if (profile != null && config.snapshotSha != null &&
+                        installedMatches(profile.packageName, config.snapshotSha, runShell)
+                    ) {
+                        log("[权限] 开始按 APK 清单 (${profile.packageName}) 逐项授予声明权限并回读校验 ...")
+                        config.onProgressStatus?.invoke("正在赋予应用权限并回读...")
+                        permissionReport = RemotePermissionGrantRunner.grantAllDeclared(
+                            profile = profile,
+                            userId = effectiveUser,
+                            runShell = runShell,
+                            log = log
+                        )
+                        for (item in permissionReport.items) {
+                            log("  - [${item.category}] ${item.name}: ${item.status} (${item.detail})")
+                        }
+                    } else {
+                        log("[权限] ⚠️ 清单缺失或系统安装包摘要核对失败，跳过高级权限自动授予（基础运行时权限已通过 -g 授予）。")
+                        permissionReport = PermissionGrantReportSummary(
+                            packageName = profile?.packageName.orEmpty(),
+                            grantedCount = 0,
+                            skippedCount = 0,
+                            manualCount = 0,
+                            failedCount = 1,
+                            needsAppRestartHint = false,
+                            summary = "安装已完成，但清单缺失或系统安装包摘要核对失败，已跳过高级权限授予",
+                            items = listOf(
+                                PermissionGrantReportItem(
+                                    name = profile?.packageName.orEmpty().ifBlank { "verify" },
+                                    category = "VERIFY",
+                                    status = "FAILED",
+                                    detail = "清单缺失或系统安装包摘要核对失败，已跳过高级权限授予"
+                                )
+                            )
+                        )
+                    }
+                } catch (ce: CancellationException) {
+                    val detail = "安装已成功，但权限授予阶段被取消（部分高级权限可能未生效）"
+                    log("[权限] ⚠️ $detail")
+                    permissionReport = PermissionGrantReportSummary(
+                        packageName = profile?.packageName.orEmpty(),
+                        grantedCount = 0,
+                        skippedCount = 0,
+                        manualCount = 0,
+                        failedCount = 1,
+                        needsAppRestartHint = false,
+                        summary = detail,
+                        items = listOf(
+                            PermissionGrantReportItem(
+                                name = profile?.packageName.orEmpty().ifBlank { "grant" },
+                                category = "GRANT_INTERRUPTED",
+                                status = "FAILED",
+                                detail = detail
+                            )
+                        )
+                    )
+                } catch (e: Exception) {
+                    val detail = "安装已成功，但权限授予阶段中断或失败: ${e.message ?: e.javaClass.simpleName}"
+                    log("[权限] ⚠️ $detail")
+                    permissionReport = PermissionGrantReportSummary(
+                        packageName = profile?.packageName.orEmpty(),
+                        grantedCount = 0,
+                        skippedCount = 0,
+                        manualCount = 0,
+                        failedCount = 1,
+                        needsAppRestartHint = false,
+                        summary = detail,
+                        items = listOf(
+                            PermissionGrantReportItem(
+                                name = profile?.packageName.orEmpty().ifBlank { "grant" },
+                                category = "GRANT_INTERRUPTED",
+                                status = "FAILED",
+                                detail = detail
+                            )
+                        )
+                    )
+                }
+            }
+        } finally {
+            if (config.cleanupAfterInstall) {
+                if (verdict == InstallOutcome.UNCERTAIN) {
+                    log("[清理] 安装结果未确认，为防止车机仍在读取临时文件，已保留 $remoteApkPath。")
+                } else {
+                    cleanupAttempted = true
+                    cleanupSucceeded = attemptSafeCleanup(config, remoteApkPath, runShell, reason = "安装后清理")
+                }
             }
         }
 

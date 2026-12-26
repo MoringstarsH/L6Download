@@ -205,17 +205,18 @@ class CarHelperClientAndChannelTest {
 
                 val pair = client.pair("127.0.0.1", port, "123456")
                 assertEquals(issuedToken, pair.token)
+                val pairing = CarHelperPairing("127.0.0.1", port, pair.token, pair.deviceId, 1000L, pair.androidId)
 
-                val status = client.ensureAdbShell("127.0.0.1", port, pair.token)
+                val status = client.ensureAdbShell("127.0.0.1", port, pairing)
                 assertTrue(status.adbConnected)
                 assertEquals(40707, status.tlsPort)
                 assertEquals(0, status.adbShellUid)
 
-                val apps = client.listApps("127.0.0.1", port, pair.token)
+                val apps = client.listApps("127.0.0.1", port, pairing)
                 assertEquals(1, apps.size)
                 assertEquals("com.demo.music", apps[0].packageName)
 
-                val overlay = client.setOverlay("127.0.0.1", port, pair.token, "com.demo.music", allow = true)
+                val overlay = client.setOverlay("127.0.0.1", port, pairing, "com.demo.music", allow = true)
                 assertTrue(overlay.ok && overlay.verified)
                 assertEquals("allow", overlay.afterMode)
 
@@ -242,7 +243,7 @@ class CarHelperClientAndChannelTest {
                         apkSize = apkBytes.size.toLong(),
                         userId = "0",
                         cleanupAfterInstall = true,
-                        helperToken = pair.token
+                        helperPairing = pairing
                     )
                 )
                 assertEquals(InstallOutcome.SUCCESS, installRes.outcome)
@@ -251,8 +252,8 @@ class CarHelperClientAndChannelTest {
                 assertEquals(apkBytes.size, receivedBytes)
                 assertTrue("日志中不能泄露 Bearer Token", logs.none { it.contains(issuedToken) })
 
-                // Missing token rejected before network call
-                val noTokenRes = engine.execute(
+                // Missing pairing rejected before network call
+                val noPairingRes = engine.execute(
                     InstallConfig(
                         mode = ConnectionMode.CAR_HELPER,
                         carIp = "127.0.0.1",
@@ -264,11 +265,11 @@ class CarHelperClientAndChannelTest {
                         apkSize = apkBytes.size.toLong(),
                         userId = "0",
                         cleanupAfterInstall = true,
-                        helperToken = null
+                        helperPairing = null
                     )
                 )
-                assertEquals(InstallOutcome.FAILED, noTokenRes.outcome)
-                assertFalse(noTokenRes.installInvoked)
+                assertEquals(InstallOutcome.FAILED, noPairingRes.outcome)
+                assertFalse(noPairingRes.installInvoked)
             } finally {
                 keepServing.set(false)
                 ss.close()

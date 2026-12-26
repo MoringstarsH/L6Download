@@ -7,18 +7,33 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.CancellationException
+
+data class CarHelperCapabilities(
+    val apiVersion: Int = 1,
+    val asyncInstall: Boolean = false,
+    val grantAllPermissions: Boolean = false,
+    val requestDedup: Boolean = false
+)
 
 data class CarHelperHealth(
     val service: String,
     val protocolVersion: Int,
-    val pluginVersion: String
+    val pluginVersion: String,
+    val apiVersion: Int = 1,
+    val serverIdentity: String = "",
+    val capabilities: CarHelperCapabilities = CarHelperCapabilities()
 )
 
 data class CarHelperPairResponse(
     val token: String,
     val deviceId: String,
-    val protocolVersion: Int
+    val protocolVersion: Int,
+    val androidId: String = "",
+    val serverIdentity: String = "",
+    val apiVersion: Int = 1,
+    val capabilities: CarHelperCapabilities = CarHelperCapabilities()
 )
 
 data class CarHelperStatus(
@@ -36,7 +51,10 @@ data class CarHelperStatus(
     val adbKeysState: String,
     val adbShellUid: Int?,
     val adbStage: String,
-    val adbLastError: String
+    val adbLastError: String,
+    val apiVersion: Int = 1,
+    val serverIdentity: String = "",
+    val capabilities: CarHelperCapabilities = CarHelperCapabilities()
 ) {
     fun toDisplaySummary(): String {
         val rootStr = if (rootServiceState == "CONNECTED") {
@@ -121,16 +139,22 @@ data class CarHelperInstallJobStatus(
     fun isTerminal(): Boolean = status == "SUCCEEDED" || status == "FAILED" || status == "UNCERTAIN"
 }
 
-class CarHelperApiException(
+open class CarHelperApiException(
     val statusCode: Int,
     message: String
 ) : IOException(message)
 
+class CarHelperIdentityMismatchException(
+    message: String
+) : CarHelperApiException(409, message)
+
 /**
  * 手机端 L6Download 与车机端 L6Helper 受控 HTTP/JSON API 通信客户端：
- * - 强制禁用 HTTP 跨源重定向（instanceFollowRedirects = false），防 Bearer Token 泄露；
- * - 活跃 HttpURLConnection 支持外部注册为可取消资源，任务取消时立即断开阻塞连接；
- * - 支持 L6Helper 1.1.0+ 异步串行安装队列（HTTP 202 + jobId 轮询）并兼容旧版同步响应。
+ * - S01: 彻底移除裸 token 入口，全部鉴权接口强制绑定 CarHelperPairing（校验 host/port + 车机设备身份），严禁向未匹配目标发送凭证；
+ * - S13: 上传前生成 X-Install-Request-Id 支持去重，丢 202 或轮询遇 401/403/404 均判 UNCERTAIN（401 并行触发重配），终态严格核对 jobId/sha256/bytes，缺失 status 绝不默认 FAILED；
+ * - S14: 显式解析能力集，HTTP 202 缺有效 jobId 立即判异常，仅 SUCCEEDED 返回成功；
+ * - S15: 摘要读取流与活跃 HttpURLConnection 纳入统一取消范围；
+ * - T01: 轮询区分排队时限与执行时限。
  */
 class CarHelperClient(
     private val connectTimeoutMs: Int = 8_000,
@@ -138,7 +162,9 @@ class CarHelperClient(
     private val installReadTimeoutMs: Int = 300_000,
     private val pollIntervalMs: Long = 1_500L,
     private val maxPollDurationMs: Long = 1_000_000L,
-    private val sleepFn: (Long) -> Unit = { Thread.sleep(it) }
+    private val maxQueueWaitDurationMs: Long = 600_000L,
+    private val sleepFn: (Long) -> Unit = { Thread.sleep(it) },
+    private val clockMs: () -> Long = { System.currentTimeMillis() }
 ) {
 
     fun health(
@@ -147,7 +173,7 @@ class CarHelperClient(
         onConnectionOpened: (Closeable) -> Unit = {},
         onConnectionClosed: (Closeable) -> Unit = {}
     ): CarHelperHealth {
-        val (_, json) = requestJson(
+        val resp = requestJson(
             method = "GET",
             urlStr = buildUrl(rawHost, port, "/api/v1/health"),
             token = null,
@@ -155,10 +181,15 @@ class CarHelperClient(
             onConnectionOpened = onConnectionOpened,
             onConnectionClosed = onConnectionClosed
         )
+        val json = resp.json
+        val caps = parseCapabilities(json)
         return CarHelperHealth(
             service = json.optString("service", ""),
             protocolVersion = json.optInt("protocolVersion", 0),
-            pluginVersion = json.optString("pluginVersion", "")
+            pluginVersion = json.optString("pluginVersion", ""),
+            apiVersion = json.optInt("apiVersion", caps.apiVersion),
+            serverIdentity = json.optString("serverIdentity", resp.serverIdentityHeader),
+            capabilities = caps
         )
     }
 
@@ -173,7 +204,7 @@ class CarHelperClient(
         val payload = JSONObject()
             .put("code", code.trim())
             .put("deviceName", deviceName)
-        val (_, json) = requestJson(
+        val resp = requestJson(
             method = "POST",
             urlStr = buildUrl(rawHost, port, "/api/v1/pair"),
             token = null,
@@ -181,71 +212,91 @@ class CarHelperClient(
             onConnectionOpened = onConnectionOpened,
             onConnectionClosed = onConnectionClosed
         )
+        val json = resp.json
         val token = json.optString("token", "")
         if (token.length < 32) {
             throw CarHelperApiException(500, "车机未返回有效 Bearer Token")
         }
+        val androidId = json.optString("androidId", "").trim()
+        val serverIdentity = json.optString("serverIdentity", resp.serverIdentityHeader).trim()
+            .ifBlank { CarHelperPairing.computeServerIdentity(androidId) }
+        val caps = parseCapabilities(json)
         return CarHelperPairResponse(
             token = token,
             deviceId = json.optString("deviceId", ""),
-            protocolVersion = json.optInt("protocolVersion", 1)
+            protocolVersion = json.optInt("protocolVersion", 1),
+            androidId = androidId,
+            serverIdentity = serverIdentity,
+            apiVersion = json.optInt("apiVersion", caps.apiVersion),
+            capabilities = caps
         )
     }
 
     fun status(
         rawHost: String,
         port: Int,
-        token: String,
+        pairing: CarHelperPairing,
         onConnectionOpened: (Closeable) -> Unit = {},
         onConnectionClosed: (Closeable) -> Unit = {}
     ): CarHelperStatus {
-        val (_, json) = requestJson(
+        requireBoundPairing(rawHost, port, pairing)
+        verifyPreflightIdentityIfBound(rawHost, port, pairing, onConnectionOpened, onConnectionClosed)
+        val resp = requestJson(
             method = "GET",
             urlStr = buildUrl(rawHost, port, "/api/v1/status"),
-            token = token,
+            token = pairing.token,
             body = null,
             onConnectionOpened = onConnectionOpened,
             onConnectionClosed = onConnectionClosed
         )
-        return parseStatus(json)
+        val status = parseStatus(resp.json, resp.serverIdentityHeader)
+        verifyObservedIdentity(pairing, status.androidId, status.serverIdentity)
+        return status
     }
 
     fun ensureAdbShell(
         rawHost: String,
         port: Int,
-        token: String,
+        pairing: CarHelperPairing,
         onConnectionOpened: (Closeable) -> Unit = {},
         onConnectionClosed: (Closeable) -> Unit = {}
     ): CarHelperStatus {
-        val (_, json) = requestJson(
+        requireBoundPairing(rawHost, port, pairing)
+        verifyPreflightIdentityIfBound(rawHost, port, pairing, onConnectionOpened, onConnectionClosed)
+        val resp = requestJson(
             method = "POST",
             urlStr = buildUrl(rawHost, port, "/api/v1/adb-shell/ensure"),
-            token = token,
+            token = pairing.token,
             body = JSONObject(),
             customReadTimeoutMs = 60_000,
             onConnectionOpened = onConnectionOpened,
             onConnectionClosed = onConnectionClosed
         )
-        return parseStatus(json)
+        val status = parseStatus(resp.json, resp.serverIdentityHeader)
+        verifyObservedIdentity(pairing, status.androidId, status.serverIdentity)
+        return status
     }
 
     fun listApps(
         rawHost: String,
         port: Int,
-        token: String,
+        pairing: CarHelperPairing,
         onConnectionOpened: (Closeable) -> Unit = {},
         onConnectionClosed: (Closeable) -> Unit = {}
     ): List<CarHelperAppInfo> {
-        val (_, json) = requestJson(
+        requireBoundPairing(rawHost, port, pairing)
+        verifyPreflightIdentityIfBound(rawHost, port, pairing, onConnectionOpened, onConnectionClosed)
+        val resp = requestJson(
             method = "GET",
             urlStr = buildUrl(rawHost, port, "/api/v1/apps"),
-            token = token,
+            token = pairing.token,
             body = null,
             customReadTimeoutMs = 45_000,
             onConnectionOpened = onConnectionOpened,
             onConnectionClosed = onConnectionClosed
         )
-        val arr = json.optJSONArray("apps") ?: return emptyList()
+        verifyResponseIdentityHeader(pairing, resp.serverIdentityHeader)
+        val arr = resp.json.optJSONArray("apps") ?: return emptyList()
         val result = mutableListOf<CarHelperAppInfo>()
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
@@ -267,24 +318,28 @@ class CarHelperClient(
     fun setOverlay(
         rawHost: String,
         port: Int,
-        token: String,
+        pairing: CarHelperPairing,
         packageName: String,
         allow: Boolean,
         onConnectionOpened: (Closeable) -> Unit = {},
         onConnectionClosed: (Closeable) -> Unit = {}
     ): CarHelperOverlaySetResult {
+        requireBoundPairing(rawHost, port, pairing)
+        verifyPreflightIdentityIfBound(rawHost, port, pairing, onConnectionOpened, onConnectionClosed)
         val payload = JSONObject()
             .put("packageName", packageName)
             .put("mode", if (allow) "allow" else "default")
-        val (_, json) = requestJson(
+        val resp = requestJson(
             method = "POST",
             urlStr = buildUrl(rawHost, port, "/api/v1/overlay/set"),
-            token = token,
+            token = pairing.token,
             body = payload,
             allowNon2xxJson = true,
             onConnectionOpened = onConnectionOpened,
             onConnectionClosed = onConnectionClosed
         )
+        verifyResponseIdentityHeader(pairing, resp.serverIdentityHeader)
+        val json = resp.json
         return CarHelperOverlaySetResult(
             ok = json.optBoolean("ok", false),
             packageName = json.optString("packageName", packageName),
@@ -299,20 +354,28 @@ class CarHelperClient(
     fun grantPermission(
         rawHost: String,
         port: Int,
-        token: String,
+        pairing: CarHelperPairing,
         packageName: String,
-        permission: String
+        permission: String,
+        onConnectionOpened: (Closeable) -> Unit = {},
+        onConnectionClosed: (Closeable) -> Unit = {}
     ): CarHelperPermissionResult {
+        requireBoundPairing(rawHost, port, pairing)
+        verifyPreflightIdentityIfBound(rawHost, port, pairing, onConnectionOpened, onConnectionClosed)
         val payload = JSONObject()
             .put("packageName", packageName)
             .put("permission", permission)
-        val (_, json) = requestJson(
+        val resp = requestJson(
             method = "POST",
             urlStr = buildUrl(rawHost, port, "/api/v1/permission/grant"),
-            token = token,
+            token = pairing.token,
             body = payload,
-            allowNon2xxJson = true
+            allowNon2xxJson = true,
+            onConnectionOpened = onConnectionOpened,
+            onConnectionClosed = onConnectionClosed
         )
+        verifyResponseIdentityHeader(pairing, resp.serverIdentityHeader)
+        val json = resp.json
         return CarHelperPermissionResult(
             ok = json.optBoolean("ok", false),
             packageName = json.optString("packageName", packageName),
@@ -326,31 +389,33 @@ class CarHelperClient(
     fun queryInstallJob(
         rawHost: String,
         port: Int,
-        token: String,
+        pairing: CarHelperPairing,
         jobId: String,
         onConnectionOpened: (Closeable) -> Unit = {},
         onConnectionClosed: (Closeable) -> Unit = {}
     ): CarHelperInstallJobStatus {
-        val (_, json) = requestJson(
+        requireBoundPairing(rawHost, port, pairing)
+        val resp = requestJson(
             method = "GET",
             urlStr = buildUrl(rawHost, port, "/api/v1/install/jobs/$jobId"),
-            token = token,
+            token = pairing.token,
             body = null,
             customReadTimeoutMs = 15_000,
             onConnectionOpened = onConnectionOpened,
             onConnectionClosed = onConnectionClosed
         )
-        return parseInstallJob(json)
+        verifyResponseIdentityHeader(pairing, resp.serverIdentityHeader)
+        return parseInstallJob(resp.json)
     }
 
     /**
-     * 先本地流式计算 SHA-256 与精确字节数，再向 `/api/v1/install` 固定长度流式上传；
-     * 若车机返回 HTTP 202 + jobId，则每 1.5s 轮询 `/api/v1/install/jobs/<jobId>` 直至终态。
+     * 先本地流式计算 SHA-256 与精确字节数，再向 `/api/v1/install` 固定长度流式上传（附带 X-Install-Request-Id）；
+     * 若车机返回 HTTP 202 + 合法 jobId，则轮询 `/api/v1/install/jobs/<jobId>` 直至终态。
      */
     fun installApk(
         rawHost: String,
         port: Int,
-        token: String,
+        pairing: CarHelperPairing,
         apkName: String,
         openStream: () -> InputStream?,
         grantAllPermissions: Boolean = false,
@@ -359,17 +424,28 @@ class CarHelperClient(
         onStageUpdate: (String) -> Unit = {},
         onConnectionOpened: (Closeable) -> Unit = {},
         onConnectionClosed: (Closeable) -> Unit = {},
-        expectedSha256: String? = null
+        expectedSha256: String? = null,
+        onUnauthorized: (() -> Unit)? = null,
+        requestId: String = generateRequestId()
     ): CarHelperInstallResult {
         if (isCancelled()) throw CancellationException("任务已取消")
+        requireBoundPairing(rawHost, port, pairing)
+        verifyPreflightIdentityIfBound(rawHost, port, pairing, onConnectionOpened, onConnectionClosed)
 
         log("[插件] 正在计算 APK 本地 SHA-256 摘要 ...")
-        val (exactSize, sha256Hex) = computeSizeAndSha256(openStream, isCancelled)
-        if (expectedSha256 != null && expectedSha256 != sha256Hex) throw IOException("快照摘要不符")
+        val (exactSize, sha256Hex) = computeSizeAndSha256(
+            openStream = openStream,
+            isCancelled = isCancelled,
+            onStreamOpened = onConnectionOpened,
+            onStreamClosed = onConnectionClosed
+        )
+        if (expectedSha256 != null && !expectedSha256.equals(sha256Hex, ignoreCase = true)) {
+            throw IOException("快照摘要不符")
+        }
         if (exactSize <= 0L) {
             throw IOException("所选 APK 文件为空或无法读取")
         }
-        log("[插件] 摘要就绪: ${sha256Hex.take(12)}... (${exactSize} 字节)，正在流式上传至车机插件 ...")
+        log("[插件] 摘要就绪: ${sha256Hex.take(12)}... (${exactSize} 字节, reqId=$requestId)，正在流式上传至车机插件 ...")
         onStageUpdate("正在上传 APK 至车机...")
 
         val url = URL(buildUrl(rawHost, port, "/api/v1/install"))
@@ -380,48 +456,99 @@ class CarHelperClient(
             readTimeout = installReadTimeoutMs
             doOutput = true
             setFixedLengthStreamingMode(exactSize)
-            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Authorization", "Bearer ${pairing.token}")
             setRequestProperty("Content-Type", "application/vnd.android.package-archive")
             setRequestProperty("X-Apk-Sha256", sha256Hex)
             setRequestProperty("X-Apk-Filename", apkName.replace("\r", "").replace("\n", "").take(120))
             setRequestProperty("X-Grant-All-Permissions", grantAllPermissions.toString())
+            setRequestProperty("X-Install-Request-Id", requestId)
         }
         val handle = Closeable { conn.disconnect() }
         onConnectionOpened(handle)
 
         val responseCode: Int
         val responseJson: JSONObject
+        val serverIdentityHeader: String
+        var uploadCompleted = false
         try {
             val stream = openStream() ?: throw IOException("无法重新打开 APK 输入流")
-            stream.use { inp ->
-                conn.outputStream.use { out ->
-                    val buf = ByteArray(64 * 1024)
-                    var sent = 0L
-                    var nextLog = 2L * 1024 * 1024
-                    while (true) {
-                        if (isCancelled()) throw CancellationException("任务已取消")
-                        val n = inp.read(buf)
-                        if (n < 0) break
-                        if (n == 0) continue
-                        out.write(buf, 0, n)
-                        sent += n
-                        if (sent >= nextLog) {
-                            val mb = sent / (1024.0 * 1024.0)
-                            val pct = (sent * 100 / exactSize).coerceAtMost(100)
-                            log("[插件] 上传进度: ${"%.1f".format(mb)} MB ($pct%)")
-                            nextLog += 2L * 1024 * 1024
+            onConnectionOpened(stream)
+            try {
+                stream.use { inp ->
+                    conn.outputStream.use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        var sent = 0L
+                        var nextLog = 2L * 1024 * 1024
+                        while (true) {
+                            if (isCancelled()) throw CancellationException("任务已取消")
+                            val n = inp.read(buf)
+                            if (n < 0) break
+                            if (n == 0) continue
+                            out.write(buf, 0, n)
+                            sent += n
+                            if (sent >= nextLog) {
+                                val mb = sent / (1024.0 * 1024.0)
+                                val pct = (sent * 100 / exactSize).coerceAtMost(100)
+                                log("[插件] 上传进度: ${"%.1f".format(mb)} MB ($pct%)")
+                                nextLog += 2L * 1024 * 1024
+                            }
                         }
+                        out.flush()
+                        uploadCompleted = (sent == exactSize)
                     }
-                    out.flush()
                 }
+            } finally {
+                onConnectionClosed(stream)
             }
 
             log("[插件] 上传完成，正在等待车机端校验 SHA-256 ...")
-            responseCode = conn.responseCode
+            responseCode = try {
+                conn.responseCode
+            } catch (e: IOException) {
+                if (uploadCompleted) {
+                    // S13: 上传已完成但丢 202 响应 -> 返回 UNCERTAIN，绝不谎报未进安装
+                    val msg = "APK 已上传完成，但等待车机受理回执 (HTTP 202) 时连接中断（requestId=$requestId）：${e.message ?: e.javaClass.simpleName}。任务可能已入队，请在车机核实。"
+                    log("[插件] ⚠️ $msg")
+                    return CarHelperInstallResult(
+                        ok = false,
+                        outcome = "UNCERTAIN",
+                        exitCode = -1,
+                        output = "",
+                        error = msg,
+                        via = "car_helper_queue",
+                        sha256 = sha256Hex,
+                        bytesReceived = exactSize,
+                        cleanedUp = false,
+                        uncertain = true
+                    )
+                }
+                throw e
+            }
             if (responseCode in 300..399) {
                 throw CarHelperApiException(responseCode, "车机接口不允许跨源重定向 (HTTP $responseCode)")
             }
-            val bodyText = readResponseText(conn, responseCode)
+            serverIdentityHeader = conn.getHeaderField("X-Car-Server-Identity")?.trim().orEmpty()
+            val bodyText = try {
+                readResponseText(conn, responseCode)
+            } catch (e: IOException) {
+                if (uploadCompleted && responseCode == 202) {
+                    val msg = "车机已受理安装 (HTTP 202) 但读取回执正文中断（requestId=$requestId）：${e.message}，请在车机核实。"
+                    log("[插件] ⚠️ $msg")
+                    return CarHelperInstallResult(
+                        ok = false,
+                        outcome = "UNCERTAIN",
+                        exitCode = -1,
+                        output = "",
+                        error = msg,
+                        via = "car_helper_queue",
+                        sha256 = sha256Hex,
+                        bytesReceived = exactSize,
+                        cleanedUp = false,
+                        uncertain = true
+                    )
+                }
+                throw e
+            }
             responseJson = try {
                 JSONObject(bodyText)
             } catch (_: Exception) {
@@ -432,13 +559,31 @@ class CarHelperClient(
             conn.disconnect()
         }
 
-        if (responseCode == 401 || responseCode == 403 || responseCode == 429 || responseCode == 507) {
+        verifyResponseIdentityHeader(pairing, serverIdentityHeader)
+
+        if (responseCode == 401 || responseCode == 403 || responseCode == 409 || responseCode == 429 || responseCode == 507) {
             throw CarHelperApiException(responseCode, responseJson.optString("error", "请求被车机拒绝 (HTTP $responseCode)"))
         }
 
-        // L6Helper 1.1.0+ 异步串行队列：HTTP 202 + jobId
-        val jobId = responseJson.optString("jobId", "").trim()
-        if (responseCode == 202 && jobId.isNotEmpty()) {
+        // S14: 任何 HTTP 202 响应缺失合法 jobId 立即判异常/UNCERTAIN，严禁落入同步成功分支
+        if (responseCode == 202) {
+            val jobId = responseJson.optString("jobId", "").trim()
+            if (!JOB_ID_REGEX.matches(jobId)) {
+                val msg = "车机返回 HTTP 202 异步受理但缺失有效 jobId（requestId=$requestId），结果未确认，请先升级车机插件并在车机核实。"
+                log("[插件] ⚠️ $msg")
+                return CarHelperInstallResult(
+                    ok = false,
+                    outcome = "UNCERTAIN",
+                    exitCode = -1,
+                    output = "",
+                    error = msg,
+                    via = "car_helper_queue",
+                    sha256 = sha256Hex,
+                    bytesReceived = exactSize,
+                    cleanedUp = false,
+                    uncertain = true
+                )
+            }
             val initialPos = responseJson.optInt("queuedPosition", 1)
             val initMsg = if (initialPos <= 1) "已上传，排队等待车机安装..." else "已上传，排队等待（第 $initialPos 位）..."
             log("[插件] $initMsg (jobId=$jobId)")
@@ -446,7 +591,7 @@ class CarHelperClient(
             return pollInstallJobUntilTerminal(
                 rawHost = rawHost,
                 port = port,
-                token = token,
+                pairing = pairing,
                 jobId = jobId,
                 expectedSha = sha256Hex,
                 exactSize = exactSize,
@@ -454,20 +599,58 @@ class CarHelperClient(
                 log = log,
                 onStageUpdate = onStageUpdate,
                 onConnectionOpened = onConnectionOpened,
-                onConnectionClosed = onConnectionClosed
+                onConnectionClosed = onConnectionClosed,
+                onUnauthorized = onUnauthorized
             )
         }
 
-        // 兼容旧版同步响应（L6Helper 1.0.x）
+        // 兼容旧版同步响应（L6Helper 1.0.x）：仅允许 HTTP 200 且明确 outcome=SUCCESS/SUCCEEDED + ok=true
+        if (responseCode != 200) {
+            val err = responseJson.optString("error", "车机返回异常 HTTP $responseCode")
+            return CarHelperInstallResult(
+                ok = false,
+                outcome = "FAILED",
+                exitCode = responseJson.optInt("exitCode", -1),
+                output = responseJson.optString("output", ""),
+                error = err,
+                via = responseJson.optString("via", ""),
+                sha256 = responseJson.optString("sha256", sha256Hex),
+                bytesReceived = responseJson.optLong("bytesReceived", exactSize),
+                cleanedUp = responseJson.optBoolean("cleanedUp", false),
+                installErrorCode = InstallErrorTranslator.extractErrorCode(responseJson.optString("output", ""))
+            )
+        }
+
         val rawOutput = responseJson.optString("output", "")
+        val rawOutcome = responseJson.optString("outcome", "").trim().uppercase()
+        val rawStatus = responseJson.optString("status", "").trim().uppercase()
+        if (rawStatus == "QUEUED" || rawStatus == "INSTALLING" || rawStatus == "GRANTING_PERMISSIONS") {
+            val msg = "车机返回非终态响应 ($rawStatus)，请先升级车机插件后重试并在车机核实。"
+            return CarHelperInstallResult(
+                ok = false,
+                outcome = "UNCERTAIN",
+                exitCode = -1,
+                output = rawOutput,
+                error = msg,
+                via = responseJson.optString("via", ""),
+                sha256 = sha256Hex,
+                bytesReceived = exactSize,
+                cleanedUp = false,
+                uncertain = true
+            )
+        }
         val errCode = InstallErrorTranslator.extractErrorCode(rawOutput)
-        val ok = responseCode in 200..299 && responseJson.optBoolean("ok", false)
+        val ok = responseJson.optBoolean("ok", false) &&
+            (rawOutcome == "SUCCESS" || rawOutcome == "SUCCEEDED" || rawStatus == "SUCCEEDED")
+        if (grantAllPermissions && ok && !responseJson.has("permissionReport")) {
+            log("[插件] ⚠️ 当前车机插件为旧版同步协议，不支持自动赋予应用全部权限，建议前往「车机插件」一键升级至新版 L6Helper。")
+        }
         return CarHelperInstallResult(
             ok = ok,
-            outcome = responseJson.optString("outcome", if (ok) "SUCCESS" else "FAILED"),
+            outcome = if (ok) "SUCCESS" else "FAILED",
             exitCode = responseJson.optInt("exitCode", if (ok) 0 else -1),
             output = rawOutput,
-            error = responseJson.optString("error", ""),
+            error = responseJson.optString("error", if (ok) "" else "车机插件返回失败"),
             via = responseJson.optString("via", ""),
             sha256 = responseJson.optString("sha256", sha256Hex),
             bytesReceived = responseJson.optLong("bytesReceived", exactSize),
@@ -479,7 +662,7 @@ class CarHelperClient(
     private fun pollInstallJobUntilTerminal(
         rawHost: String,
         port: Int,
-        token: String,
+        pairing: CarHelperPairing,
         jobId: String,
         expectedSha: String,
         exactSize: Long,
@@ -487,10 +670,14 @@ class CarHelperClient(
         log: (String) -> Unit,
         onStageUpdate: (String) -> Unit,
         onConnectionOpened: (Closeable) -> Unit,
-        onConnectionClosed: (Closeable) -> Unit
+        onConnectionClosed: (Closeable) -> Unit,
+        onUnauthorized: (() -> Unit)? = null
     ): CarHelperInstallResult {
-        val deadline = System.currentTimeMillis() + maxPollDurationMs
+        // T01: 区分排队时限与执行时限
+        val queueDeadline = clockMs() + maxQueueWaitDurationMs
+        var executionDeadline: Long? = null
         var lastStatus = ""
+        var lastQueuedPos = -1
         var consecutiveErrors = 0
 
         while (true) {
@@ -512,8 +699,26 @@ class CarHelperClient(
                 )
             }
 
-            if (System.currentTimeMillis() > deadline) {
-                val msg = "轮询车机安装任务 ($jobId) 超时，车机端可能仍在继续安装，请在车机核实"
+            val now = clockMs()
+            val execDl = executionDeadline
+            if (execDl != null && now > execDl) {
+                val msg = "轮询车机安装执行阶段 ($jobId) 超时，车机端可能仍在继续安装，请在车机核实"
+                return CarHelperInstallResult(
+                    ok = false,
+                    outcome = "UNCERTAIN",
+                    exitCode = -1,
+                    output = "",
+                    error = msg,
+                    via = "car_helper_queue",
+                    sha256 = expectedSha,
+                    bytesReceived = exactSize,
+                    cleanedUp = false,
+                    jobId = jobId,
+                    uncertain = true
+                )
+            }
+            if (execDl == null && now > queueDeadline) {
+                val msg = "等待车机安装队列排队 ($jobId) 超时，任务仍在车机队列中，请在车机核实"
                 return CarHelperInstallResult(
                     ok = false,
                     outcome = "UNCERTAIN",
@@ -533,16 +738,56 @@ class CarHelperClient(
                 val st = queryInstallJob(
                     rawHost = rawHost,
                     port = port,
-                    token = token,
+                    pairing = pairing,
                     jobId = jobId,
                     onConnectionOpened = onConnectionOpened,
                     onConnectionClosed = onConnectionClosed
                 )
                 consecutiveErrors = 0
                 st
+            } catch (e: CarHelperIdentityMismatchException) {
+                val msg = "轮询安装任务 ($jobId) 时车机设备身份不匹配（${e.message}），已停止等待，请在车机核实并重新配对"
+                log("[插件] ⚠️ $msg")
+                onUnauthorized?.invoke()
+                return CarHelperInstallResult(
+                    ok = false,
+                    outcome = "UNCERTAIN",
+                    exitCode = -1,
+                    output = "",
+                    error = msg,
+                    via = "car_helper_queue",
+                    sha256 = expectedSha,
+                    bytesReceived = exactSize,
+                    cleanedUp = false,
+                    jobId = jobId,
+                    uncertain = true
+                )
             } catch (e: CarHelperApiException) {
+                // S13: 任务已入队后轮询遇 401/403/404 均返回 UNCERTAIN（绝不谎报未进安装），401 并行触发重配
                 if (e.statusCode == 401 || e.statusCode == 403 || e.statusCode == 404) {
-                    throw e
+                    if (e.statusCode == 401) {
+                        onUnauthorized?.invoke()
+                    }
+                    val detailHint = when (e.statusCode) {
+                        401 -> "车机配对凭证已失效 (HTTP 401)，已触发重新配对"
+                        403 -> "轮询进度被车机拒绝 (HTTP 403)"
+                        else -> "车机未返回任务记录 (HTTP 404，可能服务已重启或记录已清理)"
+                    }
+                    val msg = "安装任务 ($jobId) 已在车机入队，但$detailHint，结果未确认，请在车机核实"
+                    log("[插件] ⚠️ $msg")
+                    return CarHelperInstallResult(
+                        ok = false,
+                        outcome = "UNCERTAIN",
+                        exitCode = -1,
+                        output = "",
+                        error = msg,
+                        via = "car_helper_queue",
+                        sha256 = expectedSha,
+                        bytesReceived = exactSize,
+                        cleanedUp = false,
+                        jobId = jobId,
+                        uncertain = true
+                    )
                 }
                 consecutiveErrors++
                 if (consecutiveErrors >= 5) {
@@ -581,7 +826,7 @@ class CarHelperClient(
                 }
                 consecutiveErrors++
                 if (consecutiveErrors >= 5) {
-                    val msg = "轮询车机安装进度连接中断（任务 $jobId 已在车机入队，结果未确认）: ${e.message}"
+                    val msg = "轮询车机安装进度连接中断或响应异常（任务 $jobId 已在车机入队，结果未确认）: ${e.message}"
                     return CarHelperInstallResult(
                         ok = false,
                         outcome = "UNCERTAIN",
@@ -600,8 +845,15 @@ class CarHelperClient(
             }
 
             if (job != null) {
-                if (job.status != lastStatus) {
+                // T01: 进入执行阶段后开始独立计算执行时限
+                if (executionDeadline == null && job.status != "QUEUED") {
+                    executionDeadline = clockMs() + maxPollDurationMs
+                }
+
+                val posChanged = job.status == "QUEUED" && job.queuedPosition != lastQueuedPos
+                if (job.status != lastStatus || posChanged) {
                     lastStatus = job.status
+                    lastQueuedPos = job.queuedPosition
                     val stageText = when (job.status) {
                         "QUEUED" -> if (job.queuedPosition <= 1) "已上传，排队等待..." else "已上传，排队等待（第 ${job.queuedPosition} 位）..."
                         "INSTALLING" -> "车机正在安装与优化..."
@@ -616,8 +868,32 @@ class CarHelperClient(
                 }
 
                 if (job.isTerminal()) {
+                    // S13: 终态严格核对 jobId、摘要与字节数，任一不符判 UNCERTAIN
+                    val idMatches = job.jobId == jobId
+                    val shaMatches = job.sha256.equals(expectedSha, ignoreCase = true)
+                    val bytesMatch = job.bytesReceived == exactSize
+                    if (!idMatches || !shaMatches || !bytesMatch) {
+                        val msg = "车机终态回执校验不匹配（jobId=${job.jobId}/$jobId, sha=${job.sha256.take(8)}/${expectedSha.take(8)}, bytes=${job.bytesReceived}/$exactSize），结果未确认，请在车机核实"
+                        log("[插件] ⚠️ $msg")
+                        return CarHelperInstallResult(
+                            ok = false,
+                            outcome = "UNCERTAIN",
+                            exitCode = -1,
+                            output = job.output,
+                            error = msg,
+                            via = job.via,
+                            sha256 = expectedSha,
+                            bytesReceived = exactSize,
+                            cleanedUp = false,
+                            jobId = jobId,
+                            uncertain = true
+                        )
+                    }
+
+                    // S14: 仅 SUCCEEDED 返回安装成功
+                    val succeeded = job.status == "SUCCEEDED"
                     return CarHelperInstallResult(
-                        ok = job.status == "SUCCEEDED",
+                        ok = succeeded,
                         outcome = when (job.status) {
                             "SUCCEEDED" -> "SUCCESS"
                             "UNCERTAIN" -> "UNCERTAIN"
@@ -625,10 +901,10 @@ class CarHelperClient(
                         },
                         exitCode = job.exitCode,
                         output = job.output,
-                        error = job.error.ifBlank { if (job.status == "SUCCEEDED") "" else job.message },
+                        error = job.error.ifBlank { if (succeeded) "" else job.message },
                         via = job.via,
-                        sha256 = job.sha256.ifBlank { expectedSha },
-                        bytesReceived = if (job.bytesReceived > 0L) job.bytesReceived else exactSize,
+                        sha256 = job.sha256,
+                        bytesReceived = job.bytesReceived,
                         cleanedUp = job.cleanedUp,
                         jobId = job.jobId,
                         packageName = job.packageName,
@@ -647,27 +923,102 @@ class CarHelperClient(
         }
     }
 
+    private fun requireBoundPairing(rawHost: String, port: Int, pairing: CarHelperPairing) {
+        if (!pairing.matchesTarget(rawHost, port)) {
+            throw CarHelperApiException(
+                403,
+                "目标地址 (${LocalApkHttpServer.normalizeHost(rawHost)}:$port) 与配对凭证 (${pairing.host}:${pairing.port}) 不匹配，已禁止发送凭证，请重新配对"
+            )
+        }
+    }
+
+    /**
+     * S01: 当配对凭证记录了服务端身份指纹时，在发送 Bearer Token 前先通过无鉴权 /api/v1/health 复核车机身份；
+     * 若目标 IP:端口已换为另一台车机，立即拒绝且绝不发送明文 Bearer Token。
+     */
+    private fun verifyPreflightIdentityIfBound(
+        rawHost: String,
+        port: Int,
+        pairing: CarHelperPairing,
+        onConnectionOpened: (Closeable) -> Unit,
+        onConnectionClosed: (Closeable) -> Unit
+    ) {
+        val expectedIdentity = pairing.serverIdentity.ifBlank {
+            CarHelperPairing.computeServerIdentity(pairing.carAndroidId)
+        }
+        if (expectedIdentity.isBlank()) return
+
+        val h = try {
+            health(rawHost, port, onConnectionOpened, onConnectionClosed)
+        } catch (e: CarHelperApiException) {
+            throw e
+        } catch (_: Exception) {
+            return
+        }
+        if (h.serverIdentity.isNotBlank() && !h.serverIdentity.equals(expectedIdentity, ignoreCase = true)) {
+            throw CarHelperIdentityMismatchException(
+                "目标车机设备身份不匹配（已拒绝发送配对凭证），疑似更换了车机或同 IP 被其他设备占用，请重新配对"
+            )
+        }
+    }
+
+    private fun verifyObservedIdentity(
+        pairing: CarHelperPairing,
+        observedAndroidId: String?,
+        observedServerIdentity: String?
+    ) {
+        if (!pairing.matchesServerIdentity(observedAndroidId, observedServerIdentity)) {
+            throw CarHelperIdentityMismatchException(
+                "车机设备身份不匹配（期望 androidId=${pairing.carAndroidId.ifBlank { pairing.serverIdentity }}，实际=${observedAndroidId.orEmpty().ifBlank { observedServerIdentity.orEmpty() }}），请重新配对"
+            )
+        }
+    }
+
+    private fun verifyResponseIdentityHeader(pairing: CarHelperPairing, headerIdentity: String) {
+        val expected = pairing.serverIdentity.ifBlank {
+            CarHelperPairing.computeServerIdentity(pairing.carAndroidId)
+        }
+        if (expected.isNotBlank() && headerIdentity.isNotBlank() && !expected.equals(headerIdentity, ignoreCase = true)) {
+            throw CarHelperIdentityMismatchException(
+                "车机响应身份标识不匹配，已阻断当前操作，请重新配对"
+            )
+        }
+    }
+
     private fun computeSizeAndSha256(
         openStream: () -> InputStream?,
-        isCancelled: () -> Boolean
+        isCancelled: () -> Boolean,
+        onStreamOpened: (Closeable) -> Unit = {},
+        onStreamClosed: (Closeable) -> Unit = {}
     ): Pair<Long, String> {
         val stream = openStream() ?: throw IOException("无法打开 APK 输入流")
+        onStreamOpened(stream)
         val digest = MessageDigest.getInstance("SHA-256")
         var total = 0L
-        stream.use { inp ->
-            val buf = ByteArray(64 * 1024)
-            while (true) {
-                if (isCancelled()) throw CancellationException("任务已取消")
-                val n = inp.read(buf)
-                if (n < 0) break
-                if (n == 0) continue
-                digest.update(buf, 0, n)
-                total += n
+        try {
+            stream.use { inp ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    if (isCancelled()) throw CancellationException("任务已取消")
+                    val n = inp.read(buf)
+                    if (n < 0) break
+                    if (n == 0) continue
+                    digest.update(buf, 0, n)
+                    total += n
+                }
             }
+        } finally {
+            onStreamClosed(stream)
         }
         val hex = digest.digest().joinToString("") { "%02x".format(it) }
         return total to hex
     }
+
+    private data class JsonHttpResponse(
+        val statusCode: Int,
+        val json: JSONObject,
+        val serverIdentityHeader: String
+    )
 
     private fun requestJson(
         method: String,
@@ -678,7 +1029,7 @@ class CarHelperClient(
         allowNon2xxJson: Boolean = false,
         onConnectionOpened: (Closeable) -> Unit = {},
         onConnectionClosed: (Closeable) -> Unit = {}
-    ): Pair<Int, JSONObject> {
+    ): JsonHttpResponse {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             instanceFollowRedirects = false
@@ -705,6 +1056,7 @@ class CarHelperClient(
             if (code in 300..399) {
                 throw CarHelperApiException(code, "车机接口不允许跨源重定向 (HTTP $code)")
             }
+            val identityHeader = conn.getHeaderField("X-Car-Server-Identity")?.trim().orEmpty()
             val text = readResponseText(conn, code)
             val json = try {
                 JSONObject(text)
@@ -715,20 +1067,30 @@ class CarHelperClient(
                 val err = json.optString("error", "请求失败 (HTTP $code)")
                 throw CarHelperApiException(code, err)
             }
-            code to json
+            JsonHttpResponse(code, json, identityHeader)
         } finally {
             onConnectionClosed(handle)
             conn.disconnect()
         }
     }
 
-    private fun parseInstallJob(json: JSONObject): CarHelperInstallJobStatus {
+    internal fun parseInstallJob(json: JSONObject): CarHelperInstallJobStatus {
+        // S13: 缺失或非法 status 绝不默认 FAILED，直接抛异常交由轮询判定异常/UNCERTAIN
+        val rawStatus = if (json.has("status") && !json.isNull("status")) {
+            json.optString("status", "").trim().uppercase()
+        } else {
+            ""
+        }
+        if (rawStatus !in VALID_JOB_STATUSES) {
+            throw IOException("车机安装任务响应缺少合法 status 字段: '${rawStatus.ifBlank { "<missing>" }}'")
+        }
         val reportObj = json.optJSONObject("permissionReport")
         val report = if (reportObj != null) {
             val itemsArr = reportObj.optJSONArray("items")
             val items = mutableListOf<PermissionGrantReportItem>()
             if (itemsArr != null) {
-                for (i in 0 until itemsArr.length()) {
+                val limit = minOf(itemsArr.length(), MAX_REPORT_ITEMS)
+                for (i in 0 until limit) {
                     val o = itemsArr.getJSONObject(i)
                     items.add(
                         PermissionGrantReportItem(
@@ -754,8 +1116,8 @@ class CarHelperClient(
             null
         }
         return CarHelperInstallJobStatus(
-            jobId = json.optString("jobId", ""),
-            status = json.optString("status", "FAILED"),
+            jobId = json.optString("jobId", "").trim(),
+            status = rawStatus,
             queuedPosition = json.optInt("queuedPosition", 0),
             packageName = json.optString("packageName", ""),
             via = json.optString("via", ""),
@@ -766,8 +1128,8 @@ class CarHelperClient(
             } else null,
             message = json.optString("message", ""),
             error = json.optString("error", ""),
-            sha256 = json.optString("sha256", ""),
-            bytesReceived = json.optLong("bytesReceived", 0L),
+            sha256 = json.optString("sha256", "").trim().lowercase(),
+            bytesReceived = json.optLong("bytesReceived", -1L),
             cleanedUp = json.optBoolean("cleanedUp", false),
             permissionReport = report
         )
@@ -778,7 +1140,22 @@ class CarHelperClient(
         return stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
     }
 
-    private fun parseStatus(json: JSONObject): CarHelperStatus {
+    private fun parseCapabilities(json: JSONObject): CarHelperCapabilities {
+        val capObj = json.optJSONObject("capabilities")
+        val topApi = json.optInt("apiVersion", 1)
+        return if (capObj != null) {
+            CarHelperCapabilities(
+                apiVersion = capObj.optInt("apiVersion", topApi),
+                asyncInstall = capObj.optBoolean("asyncInstall", false),
+                grantAllPermissions = capObj.optBoolean("grantAllPermissions", false),
+                requestDedup = capObj.optBoolean("requestDedup", false)
+            )
+        } else {
+            CarHelperCapabilities(apiVersion = topApi)
+        }
+    }
+
+    private fun parseStatus(json: JSONObject, identityHeader: String): CarHelperStatus {
         val rootObj = json.optJSONObject("rootService") ?: JSONObject()
         val adbObj = json.optJSONObject("adbShell") ?: JSONObject()
         val lanArr = json.optJSONArray("lanAddresses")
@@ -789,9 +1166,13 @@ class CarHelperClient(
                 if (ip.isNotBlank()) lanList.add(ip)
             }
         }
+        val caps = parseCapabilities(json)
+        val androidId = json.optString("androidId", "").trim()
+        val serverIdentity = json.optString("serverIdentity", identityHeader).trim()
+            .ifBlank { CarHelperPairing.computeServerIdentity(androidId) }
         return CarHelperStatus(
             model = json.optString("model", "未知车机"),
-            androidId = json.optString("androidId", ""),
+            androidId = androidId,
             pluginVersion = json.optString("pluginVersion", "1.0.0"),
             port = json.optInt("port", CarHelperStore.DEFAULT_PORT),
             lanAddresses = lanList,
@@ -804,11 +1185,27 @@ class CarHelperClient(
             adbKeysState = adbObj.optString("adbKeysState", "PENDING"),
             adbShellUid = if (adbObj.has("uid") && !adbObj.isNull("uid")) adbObj.optInt("uid") else null,
             adbStage = adbObj.optString("stage", "未知"),
-            adbLastError = adbObj.optString("lastError", "")
+            adbLastError = adbObj.optString("lastError", ""),
+            apiVersion = json.optInt("apiVersion", caps.apiVersion),
+            serverIdentity = serverIdentity,
+            capabilities = caps
         )
     }
 
     companion object {
+        private const val MAX_REPORT_ITEMS = 128
+        private val JOB_ID_REGEX = Regex("""^[a-zA-Z0-9_-]{4,40}$""")
+        private val VALID_JOB_STATUSES = setOf(
+            "QUEUED",
+            "INSTALLING",
+            "GRANTING_PERMISSIONS",
+            "SUCCEEDED",
+            "FAILED",
+            "UNCERTAIN"
+        )
+
+        fun generateRequestId(): String = "req_" + UUID.randomUUID().toString().replace("-", "").take(16)
+
         fun buildUrl(rawHost: String, port: Int, path: String): String {
             val host = LocalApkHttpServer.formatHostForUrl(rawHost)
             return "http://$host:$port$path"

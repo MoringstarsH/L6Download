@@ -48,6 +48,9 @@ class PairingAuthManager(
     private val failureTimestampsByIp = mutableMapOf<String, MutableList<Long>>()
 
     @Volatile
+    private var revocationEpoch: Long = 0L
+
+    @Volatile
     private var currentCode: String = ""
     @Volatile
     private var codeExpiresAtMs: Long = 0L
@@ -75,6 +78,16 @@ class PairingAuthManager(
 
     @Synchronized
     fun pairedCount(): Int = devices.size
+
+    @Synchronized
+    fun currentRevocationEpoch(): Long = revocationEpoch
+
+    @Synchronized
+    fun isPairingActive(pairingId: String, expectedEpoch: Long): Boolean {
+        if (revocationEpoch != expectedEpoch) return false
+        if (pairingId.isBlank()) return false
+        return devices.any { it.deviceId == pairingId }
+    }
 
     @Synchronized
     fun attemptPair(submittedCode: String, deviceName: String, remoteIp: String): PairAttemptResult {
@@ -127,6 +140,11 @@ class PairingAuthManager(
 
     @Synchronized
     fun verifyAuthorizationHeader(authHeader: String?): PairedDeviceRecord? {
+        return verifyAuthorizationWithEpoch(authHeader)?.first
+    }
+
+    @Synchronized
+    fun verifyAuthorizationWithEpoch(authHeader: String?): Pair<PairedDeviceRecord, Long>? {
         if (authHeader.isNullOrBlank()) return null
         if (!authHeader.startsWith("Bearer ", ignoreCase = true)) return null
         val token = authHeader.substring(7).trim()
@@ -137,7 +155,7 @@ class PairingAuthManager(
                 matched = rec
             }
         }
-        return matched
+        return matched?.let { it to revocationEpoch }
     }
 
     @Synchronized
@@ -153,6 +171,7 @@ class PairingAuthManager(
             devices.addAll(snapshot)
             throw IOException("撤销配对写盘失败，原凭证仍保留: ${e.message}", e)
         }
+        revocationEpoch++
         failureTimestampsByIp.clear()
         rotatePairingCodeLocked()
         return count

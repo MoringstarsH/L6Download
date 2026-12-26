@@ -82,6 +82,7 @@ class MainActivity : AppCompatActivity() {
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var suppressPhoneIpWatcher = false
+    private var suppressGrantAllSwitch = false
     private var phoneIpManuallyEdited = false
     private var lastRenderedLog: String = ""
     private var activeDialog: AlertDialog? = null
@@ -301,9 +302,10 @@ class MainActivity : AppCompatActivity() {
                 swGrantAllPermissions.isChecked = !swGrantAllPermissions.isChecked
             }
         }
-        swGrantAllPermissions.setOnCheckedChangeListener { _, _ ->
-            savePrefs()
-            updateGrantAllSummary(viewModel.uiState.value)
+        swGrantAllPermissions.setOnCheckedChangeListener { _, isChecked ->
+            if (!suppressGrantAllSwitch) {
+                viewModel.setGrantAllPermissions(isChecked)
+            }
         }
 
         btnSwitchOverlayToHelper.setOnClickListener {
@@ -326,6 +328,9 @@ class MainActivity : AppCompatActivity() {
             } else {
                 when {
                     etCarIp.text.isNullOrBlank() -> openCarAddressEditorOnHome()
+                    state.apkInspectionState is ApkInspectionState.Inspecting -> {
+                        viewModel.coordinator.appendLog("[提示] 正在解析所选 APK 权限清单与快照，请稍候完成后再安装。")
+                    }
                     state.selectedApkUri == null -> btnPickApk.performClick()
                     else -> startInstall()
                 }
@@ -644,6 +649,7 @@ class MainActivity : AppCompatActivity() {
         if (!state.isRunning) {
             btnInstall.text = when {
                 host.isBlank() -> "选择车机"
+                state.apkInspectionState is ApkInspectionState.Inspecting -> "正在解析安装包..."
                 state.selectedApkUri == null -> "选择安装包"
                 else -> "推送并安装"
             }
@@ -814,8 +820,15 @@ class MainActivity : AppCompatActivity() {
                     text = if (state.canCancel) "取消当前任务" else state.statusText
                 }
                 btnPickApk.isEnabled = !running
-                grantAllRow.isEnabled = !running
-                swGrantAllPermissions.isEnabled = !running
+                val canToggleGrantAll = !running && state.apkInspectionState is ApkInspectionState.Ready
+                grantAllRow.isEnabled = canToggleGrantAll
+                swGrantAllPermissions.isEnabled = canToggleGrantAll
+                val targetChecked = state.grantAllPermissions && canToggleGrantAll
+                if (swGrantAllPermissions.isChecked != targetChecked) {
+                    suppressGrantAllSwitch = true
+                    swGrantAllPermissions.isChecked = targetChecked
+                    suppressGrantAllSwitch = false
+                }
                 btnRefreshIp.isEnabled = !running
                 etCarPort.isEnabled = !running
                 etPhoneIp.isEnabled = !running
@@ -832,14 +845,14 @@ class MainActivity : AppCompatActivity() {
                 updateChannel()
                 updateGrantAllSummary(state)
 
-                val selected = state.selectedApkUri != null
+                val selected = state.selectedApkUri != null || state.apkInspectionState is ApkInspectionState.Inspecting
                 btnPickApk.text = if (selected) "更换" else "选择"
                 findViewById<View>(R.id.fileRow).isEnabled = !running
-                findViewById<TextView>(R.id.fileInfo).text = if (selected) {
-                    val pkgHint = state.selectedApkPermissionProfile?.let { " · ${it.packageName}" }.orEmpty()
-                    "${formatSize(state.selectedApkSize)}$pkgHint"
-                } else {
-                    "从手机存储选择"
+                findViewById<TextView>(R.id.fileInfo).text = when (val ins = state.apkInspectionState) {
+                    ApkInspectionState.None -> "从手机存储选择"
+                    ApkInspectionState.Inspecting -> "${formatSize(state.selectedApkSize)} · 正在解析清单..."
+                    is ApkInspectionState.Ready -> "${formatSize(state.selectedApkSize)} · ${ins.profile.packageName}"
+                    is ApkInspectionState.Failed -> "${formatSize(state.selectedApkSize)} · 清单解析失败（仅走 -g 基础安装）"
                 }
                 tvSelectedFile.text = if (selected) state.selectedApkName else "选择本地 APK"
 
@@ -848,7 +861,7 @@ class MainActivity : AppCompatActivity() {
                     tvLog.text = state.logText
                     val last = state.logText.trim().substringAfterLast('\n').substringAfter("] ")
                     findViewById<TextView>(R.id.feedback).text =
-                        if (last.isBlank() || last.contains("L6Download 1.7.0") || last.contains("已内置车机插件")) {
+                        if (last.isBlank() || last.contains("L6Download 1.7.") || last.contains("已内置车机插件")) {
                             "请在驻车状态下操作"
                         } else {
                             last
@@ -1168,21 +1181,28 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateGrantAllSummary(state: InstallerUiState) {
-        if (!swGrantAllPermissions.isChecked) {
-            tvGrantAllSummary.text = "默认仅授予基础运行时权限（-g）"
-            tvGrantAllSummary.setTextColor(Color.parseColor("#60718B"))
-            return
-        }
-        val profile = state.selectedApkPermissionProfile
-        if (state.selectedApkUri == null) {
-            tvGrantAllSummary.text = "开启后将按 APK 清单自动授予悬浮窗、文件访问、电池白名单、无障碍等权限"
-            tvGrantAllSummary.setTextColor(Color.parseColor("#215BD7"))
-        } else if (profile == null) {
-            tvGrantAllSummary.text = "清单校验失败，本次仅执行基础安装"
-            tvGrantAllSummary.setTextColor(Color.parseColor("#215BD7"))
-        } else {
-            tvGrantAllSummary.text = profile.formatGrantAllSummary()
-            tvGrantAllSummary.setTextColor(Color.parseColor("#0D8A5A"))
+        when (val ins = state.apkInspectionState) {
+            ApkInspectionState.None -> {
+                tvGrantAllSummary.text = "默认仅授予基础运行时权限（-g）；选择 APK 并完成清单解析后可按需开启"
+                tvGrantAllSummary.setTextColor(Color.parseColor("#60718B"))
+            }
+            ApkInspectionState.Inspecting -> {
+                tvGrantAllSummary.text = "正在解析 APK 权限清单与快照，请稍候..."
+                tvGrantAllSummary.setTextColor(Color.parseColor("#215BD7"))
+            }
+            is ApkInspectionState.Failed -> {
+                tvGrantAllSummary.text = "清单解析失败（${ins.reason}），已禁用全量赋权，仅执行基础安装（-g）"
+                tvGrantAllSummary.setTextColor(Color.parseColor("#C63636"))
+            }
+            is ApkInspectionState.Ready -> {
+                if (!state.grantAllPermissions) {
+                    tvGrantAllSummary.text = "默认仅授予基础运行时权限（-g）；清单已就绪（${ins.profile.packageName}），开启后可自动授予高级权限"
+                    tvGrantAllSummary.setTextColor(Color.parseColor("#60718B"))
+                } else {
+                    tvGrantAllSummary.text = ins.profile.formatGrantAllSummary()
+                    tvGrantAllSummary.setTextColor(Color.parseColor("#0D8A5A"))
+                }
+            }
         }
     }
 
@@ -1201,6 +1221,11 @@ class MainActivity : AppCompatActivity() {
             23
         }
         val httpPort = etHttpPort.text.toString().trim().toIntOrNull()?.takeIf { it in 1024..65535 } ?: 8088
+        val rawManualPhoneIp = etPhoneIp.text.toString()
+        if (phoneIpManuallyEdited && rawManualPhoneIp.isNotEmpty() && !LocalApkHttpServer.isValidNumericIpLiteral(rawManualPhoneIp)) {
+            viewModel.coordinator.appendLog("[错误] 手机回传地址格式非法（禁止单边括号或控制字符），请输入合法的纯数字 IPv4 或 IPv6 地址。")
+            return
+        }
         val phoneIp = resolvePhoneIpForTelnet(carIp)
         if (phoneIp.isNotEmpty() && !LocalApkHttpServer.isValidNumericIpLiteral(phoneIp)) {
             viewModel.coordinator.appendLog("[错误] 手机回传地址格式非法，请输入合法的纯数字 IPv4 或 IPv6 地址。")
@@ -1326,6 +1351,10 @@ class MainActivity : AppCompatActivity() {
             viewModel.coordinator.appendLog("[错误] 车机端口无效。")
             return
         }
+        if (state.apkInspectionState is ApkInspectionState.Inspecting) {
+            viewModel.coordinator.appendLog("[提示] 正在解析 APK 权限清单，请等待解析完成后再开始安装。")
+            return
+        }
         if (snapshot == null) {
             viewModel.coordinator.appendLog("[错误] 请先选择本地 APK 安装包。")
             return
@@ -1339,6 +1368,13 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        val rawManualPhoneIp = etPhoneIp.text.toString()
+        if (mode == ConnectionMode.TELNET_HTTP && phoneIpManuallyEdited && rawManualPhoneIp.isNotEmpty() &&
+            !LocalApkHttpServer.isValidNumericIpLiteral(rawManualPhoneIp)
+        ) {
+            viewModel.coordinator.appendLog("[错误] 手机回传地址格式非法（禁止单边括号或控制字符），仅支持纯数字 IPv4 或 IPv6 地址。")
+            return
+        }
         val finalPhoneIp = if (mode == ConnectionMode.TELNET_HTTP) {
             resolvePhoneIpForTelnet(carIp)
         } else {
@@ -1350,9 +1386,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         savePrefs()
-        val matchedToken = state.carHelperPairing
-            ?.takeIf { it.matchesTarget(carIp, carPort) }
-            ?.token
+        val grantAllReady = state.grantAllPermissions && state.apkInspectionState is ApkInspectionState.Ready
         val config = InstallConfig(
             mode = mode,
             carIp = carIp,
@@ -1368,10 +1402,10 @@ class MainActivity : AppCompatActivity() {
             cleanupAfterInstall = cbCleanup.isChecked,
             preferredIface = state.selectedTargetIface,
             phoneIpManuallyEdited = phoneIpManuallyEdited,
-            helperToken = matchedToken,
-            grantAllPermissions = swGrantAllPermissions.isChecked && snapshot.profile != null,
+            grantAllPermissions = grantAllReady && snapshot.profile != null,
             apkPermissionProfile = snapshot.profile,
-            helperPairing = state.carHelperPairing
+            helperPairing = state.carHelperPairing,
+            helperStatus = state.carHelperStatus
         )
         viewModel.startInstall(config)
     }
@@ -1448,7 +1482,7 @@ class MainActivity : AppCompatActivity() {
             .putString("channel_mode", mode.name)
             .putBoolean("is_telnet", mode == ConnectionMode.TELNET_HTTP)
             .putBoolean("cleanup", cbCleanup.isChecked)
-            .putBoolean("grant_all_permissions", swGrantAllPermissions.isChecked)
+            .remove("grant_all_permissions")
         if (phoneIpManuallyEdited) {
             editor.putString("manual_phone_ip", etPhoneIp.text.toString().trim())
         } else {
@@ -1505,7 +1539,11 @@ class MainActivity : AppCompatActivity() {
         etHttpPort.setText(prefs.getString("http_port", "8088"))
         etUserId.setText(prefs.getString("user_id", ""))
         cbCleanup.isChecked = prefs.getBoolean("cleanup", true)
-        swGrantAllPermissions.isChecked = prefs.getBoolean("grant_all_permissions", false)
+        // S06: 禁止跨会话/跨 APK 持久化高权勾选，每次启动与切包默认关闭
+        suppressGrantAllSwitch = true
+        swGrantAllPermissions.isChecked = false
+        swGrantAllPermissions.isEnabled = false
+        suppressGrantAllSwitch = false
     }
 
     private fun formatSize(bytes: Long): String {

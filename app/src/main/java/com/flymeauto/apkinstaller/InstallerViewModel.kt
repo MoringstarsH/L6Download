@@ -16,10 +16,16 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.Closeable
-import java.util.Collections
-import java.util.concurrent.ConcurrentHashMap
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+
+sealed class ApkInspectionState {
+    object None : ApkInspectionState()
+    object Inspecting : ApkInspectionState()
+    data class Ready(val profile: ApkPermissionProfile) : ApkInspectionState()
+    data class Failed(val reason: String) : ApkInspectionState()
+}
 
 data class ScanDialogEvent(
     val id: Long,
@@ -39,6 +45,8 @@ data class InstallerUiState(
     val selectedApkUri: Uri? = null,
     val selectedApkName: String = "",
     val selectedApkSize: Long = -1L,
+    val apkInspectionState: ApkInspectionState = ApkInspectionState.None,
+    val grantAllPermissions: Boolean = false,
     val selectedApkPermissionProfile: ApkPermissionProfile? = null,
     val selectedTargetIface: String? = null,
     val selectedTargetIp: String? = null,
@@ -57,8 +65,9 @@ data class InstallerUiState(
 
 /**
  * 独立于 Activity 的单任务协调器：
- * - 严格保证同一时间只有一个任务运行（单飞锁 + 单调递增 taskId）；
- * - 取消任务时显式关闭当前打开的 Socket / HTTP 服务 / 流，避免阻塞线程残留；
+ * - S15: 每个任务独立持有自己的 TaskSlot（资源集合、取消标记、Job、终态标记），
+ *   先关闭本任务资源并更新 UI 终态，最后才原子释放 runningGuard，绝不会误关新启动任务的资源；
+ * - 已取消或已终态下新登记的 Closeable 句柄会立即被关闭，杜绝资源泄漏；
  * - 旧任务退出或回调不会覆盖新任务状态；
  * - 区分主动取消与普通异常。
  */
@@ -66,6 +75,53 @@ class TaskCoordinator(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val logBuffer: LogBuffer = LogBuffer()
 ) {
+    private class TaskSlot(val taskId: Long) {
+        val lock = Any()
+        val cancelled = AtomicBoolean(false)
+        val finalized = AtomicBoolean(false)
+        val resources = LinkedHashSet<Closeable>()
+
+        @Volatile
+        var job: Job? = null
+
+        fun register(res: Closeable) {
+            val closeImmediately = synchronized(lock) {
+                if (cancelled.get() || finalized.get()) {
+                    true
+                } else {
+                    resources.add(res)
+                    false
+                }
+            }
+            if (closeImmediately) {
+                try {
+                    res.close()
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        fun unregister(res: Closeable) {
+            synchronized(lock) {
+                resources.remove(res)
+            }
+        }
+
+        fun closeAllResources() {
+            val snapshot = synchronized(lock) {
+                val copy = resources.toList()
+                resources.clear()
+                copy
+            }
+            snapshot.forEach { res ->
+                try {
+                    res.close()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val _uiState = MutableStateFlow(InstallerUiState())
     val uiState: StateFlow<InstallerUiState> = _uiState.asStateFlow()
@@ -73,14 +129,9 @@ class TaskCoordinator(
     private val runningGuard = AtomicBoolean(false)
     private val taskSeq = AtomicLong(0L)
     private val activeTaskId = AtomicLong(0L)
-    private val activeResources: MutableSet<Closeable> =
-        Collections.newSetFromMap(ConcurrentHashMap<Closeable, Boolean>())
 
     @Volatile
-    private var activeJob: Job? = null
-
-    @Volatile
-    private var cancelFlag = AtomicBoolean(false)
+    private var activeSlot: TaskSlot? = null
 
     fun appendLog(message: String) {
         val rendered = logBuffer.append(message)
@@ -105,7 +156,15 @@ class TaskCoordinator(
         name: String,
         size: Long,
         permissionProfile: ApkPermissionProfile? = null,
-        snapshot: SelectedSnapshot? = null
+        snapshot: SelectedSnapshot? = null,
+        inspectionState: ApkInspectionState = if (permissionProfile != null) {
+            ApkInspectionState.Ready(permissionProfile)
+        } else if (uri != null || name.isNotBlank()) {
+            ApkInspectionState.Inspecting
+        } else {
+            ApkInspectionState.None
+        },
+        resetGrantAll: Boolean = true
     ) {
         _uiState.update {
             it.copy(
@@ -113,8 +172,17 @@ class TaskCoordinator(
                 selectedApkUri = uri,
                 selectedApkName = name,
                 selectedApkSize = size,
+                apkInspectionState = inspectionState,
+                grantAllPermissions = if (resetGrantAll) false else (it.grantAllPermissions && inspectionState is ApkInspectionState.Ready),
                 selectedApkPermissionProfile = permissionProfile
             )
+        }
+    }
+
+    fun setGrantAllPermissions(enabled: Boolean) {
+        _uiState.update { state ->
+            val allowed = enabled && state.apkInspectionState is ApkInspectionState.Ready
+            state.copy(grantAllPermissions = allowed)
         }
     }
 
@@ -220,10 +288,9 @@ class TaskCoordinator(
         }
 
         val myTaskId = taskSeq.incrementAndGet()
+        val slot = TaskSlot(myTaskId)
         activeTaskId.set(myTaskId)
-        val myCancelFlag = AtomicBoolean(false)
-        cancelFlag = myCancelFlag
-        activeResources.clear()
+        activeSlot = slot
 
         _uiState.update {
             it.copy(
@@ -235,14 +302,12 @@ class TaskCoordinator(
 
         val ctx = TaskExecutionContext(
             taskId = myTaskId,
-            isCancelled = { myCancelFlag.get() || activeTaskId.get() != myTaskId },
+            isCancelled = { slot.cancelled.get() || activeTaskId.get() != myTaskId },
             registerResource = { res ->
-                if (activeTaskId.get() == myTaskId) {
-                    activeResources.add(res)
-                }
+                slot.register(res)
             },
             unregisterResource = { res ->
-                activeResources.remove(res)
+                slot.unregister(res)
             },
             log = { msg ->
                 if (activeTaskId.get() == myTaskId) {
@@ -269,28 +334,32 @@ class TaskCoordinator(
                 }
             } catch (e: Throwable) {
                 if (activeTaskId.get() == myTaskId) {
-                    if (myCancelFlag.get()) {
+                    if (slot.cancelled.get()) {
                         appendLog("[取消] 任务已取消并释放连接资源。")
                     } else {
                         appendLog("[异常中断] ${e.javaClass.simpleName}: ${e.message ?: "未知错误"}")
                     }
                 }
             } finally {
-                releaseTaskIfCurrent(myTaskId)
+                releaseTaskIfCurrent(slot)
             }
         }
-        activeJob = job
-        // 统一在 Job 终态释放 runningGuard，防止任务在启动前被取消导致永久锁死
+        slot.job = job
+        if (slot.cancelled.get()) {
+            job.cancel(CancellationException("用户主动取消任务"))
+        }
+        // 统一在 Job 终态释放，防止任务在启动前被取消导致永久锁死
         job.invokeOnCompletion {
-            releaseTaskIfCurrent(myTaskId)
+            releaseTaskIfCurrent(slot)
         }
         return true
     }
 
-    private fun releaseTaskIfCurrent(taskId: Long) {
-        if (activeTaskId.get() == taskId && runningGuard.compareAndSet(true, false)) {
-            closeAllActiveResources()
-            activeJob = null
+    private fun releaseTaskIfCurrent(slot: TaskSlot) {
+        if (!slot.finalized.compareAndSet(false, true)) return
+        // S15: 先关闭本任务独立资源，再更新 UI 终态，最后原子释放 runningGuard，严禁误关后续新任务资源
+        slot.closeAllResources()
+        if (activeSlot === slot) {
             _uiState.update {
                 it.copy(
                     isRunning = false,
@@ -298,6 +367,8 @@ class TaskCoordinator(
                     statusText = "推送并安装"
                 )
             }
+            activeSlot = null
+            runningGuard.set(false)
         }
     }
 
@@ -305,29 +376,21 @@ class TaskCoordinator(
      * 显式取消当前任务并立刻关闭阻塞中的 Socket / HTTP 服务 / 流。
      */
     fun cancelActiveTask(): Boolean {
+        val slot = activeSlot ?: return false
         if (!runningGuard.get()) return false
-        cancelFlag.set(true)
+        slot.cancelled.set(true)
         appendLog("[取消] 正在取消当前任务并关闭活动连接 ...")
-        closeAllActiveResources()
-        activeJob?.cancel(CancellationException("用户主动取消任务"))
+        slot.closeAllResources()
+        slot.job?.cancel(CancellationException("用户主动取消任务"))
         return true
     }
 
-    private fun closeAllActiveResources() {
-        val snapshot = activeResources.toList()
-        activeResources.clear()
-        snapshot.forEach { res ->
-            try {
-                res.close()
-            } catch (_: Exception) {
-            }
-        }
-    }
-
     fun shutdown() {
-        cancelFlag.set(true)
-        closeAllActiveResources()
+        val slot = activeSlot
+        slot?.cancelled?.set(true)
+        slot?.closeAllResources()
         scope.cancel()
+        activeSlot = null
         runningGuard.set(false)
     }
 }
@@ -370,7 +433,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     fun ensureStartupBanner() {
         if (initializedBanner) return
         initializedBanner = true
-        coordinator.appendLog("L6Download 1.7.0 已就绪")
+        coordinator.appendLog("L6Download 1.7.1 已就绪")
         val embeddedVer = uiState.value.embeddedCarHelperMeta?.versionName
         if (!embeddedVer.isNullOrBlank()) {
             coordinator.appendLog("已内置车机插件 L6Helper v$embeddedVer，可在「更多能力 → 车机插件」一键部署。")
@@ -380,9 +443,20 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun handleCarHelperUnauthorized(reason: String = "配对凭证已失效，请重新输入车机 6 位配对码") {
-        carHelperStore.clear()
-        coordinator.invalidateCarHelperPairingForReauth(reason)
-        coordinator.appendLog("[插件配对] ⚠️ $reason")
+        val finalReason = try {
+            carHelperStore.clear()
+            reason
+        } catch (e: IOException) {
+            val err = "$reason；清除旧凭证文件失败（已阻断继续复用）: ${e.message ?: e.javaClass.simpleName}"
+            coordinator.appendLog("[错误] $err")
+            err
+        }
+        coordinator.invalidateCarHelperPairingForReauth(finalReason)
+        coordinator.appendLog("[插件配对] ⚠️ $finalReason")
+    }
+
+    fun setGrantAllPermissions(enabled: Boolean) {
+        coordinator.setGrantAllPermissions(enabled)
     }
 
     private val selection = AtomicLong()
@@ -392,8 +466,17 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
         val appCtx = getApplication<Application>()
         val id = selection.incrementAndGet()
         uiState.value.snapshot?.file?.delete()
-        coordinator.updateSelectedApk(null, name, size)
-        coordinator.appendLog("[安装包] 正在生成私有快照…")
+        // S06: 切换新 APK 时自动重置「赋予全部权限」开关，并明确置为 Inspecting 状态
+        coordinator.updateSelectedApk(
+            uri = null,
+            name = name,
+            size = size,
+            permissionProfile = null,
+            snapshot = null,
+            inspectionState = ApkInspectionState.Inspecting,
+            resetGrantAll = true
+        )
+        coordinator.appendLog("[安装包] 正在生成不可变快照并解析权限清单…")
         inspectScope.launch {
             try {
                 val snapshot = SelectedSnapshot.capture(appCtx.cacheDir) {
@@ -404,14 +487,45 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                         snapshot.file.delete()
                         return@launch
                     }
-                    coordinator.updateSelectedApk(Uri.fromFile(snapshot.file), name, snapshot.file.length(),
-                        snapshot.profile, snapshot)
                     val profile = snapshot.profile
-                    coordinator.appendLog(if (profile == null) "[清单解析] 无法验证清单，已禁用高级授权"
-                        else "[清单解析] ${profile.packageName} v${profile.versionName} SHA-256=${snapshot.sha256} · ${profile.formatGrantAllSummary()}")
+                    val state = if (profile != null) {
+                        ApkInspectionState.Ready(profile)
+                    } else {
+                        ApkInspectionState.Failed("清单格式无法解析或未通过严格校验")
+                    }
+                    coordinator.updateSelectedApk(
+                        uri = Uri.fromFile(snapshot.file),
+                        name = name,
+                        size = snapshot.file.length(),
+                        permissionProfile = profile,
+                        snapshot = snapshot,
+                        inspectionState = state,
+                        resetGrantAll = true
+                    )
+                    coordinator.appendLog(
+                        if (profile == null) {
+                            "[清单解析] 无法验证清单，已禁用全量赋权，仅执行基础安装 (-g)"
+                        } else {
+                            "[清单解析] ${profile.packageName} v${profile.versionName} SHA-256=${snapshot.sha256.take(12)}... · ${profile.formatGrantAllSummary()}"
+                        }
+                    )
                 }
             } catch (e: Exception) {
-                if (selection.get() == id) coordinator.appendLog("[安装包] 快照失败：$e")
+                synchronized(this@InstallerViewModel) {
+                    if (selection.get() == id) {
+                        val reason = e.message ?: e.javaClass.simpleName
+                        coordinator.updateSelectedApk(
+                            uri = null,
+                            name = name,
+                            size = size,
+                            permissionProfile = null,
+                            snapshot = null,
+                            inspectionState = ApkInspectionState.Failed("快照读取失败：$reason"),
+                            resetGrantAll = true
+                        )
+                        coordinator.appendLog("[安装包] 快照失败：$reason")
+                    }
+                }
             }
         }
     }
@@ -464,7 +578,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                             val refreshed = carHelperClient.status(
                                 rawHost = cleanHost,
                                 port = helperPort,
-                                token = matchedPairing.token,
+                                pairing = matchedPairing,
                                 onConnectionOpened = ctx.registerResource,
                                 onConnectionClosed = ctx.unregisterResource
                             )
@@ -472,6 +586,10 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                                 coordinator.updateCarHelperStatus(refreshed, error = null)
                                 ctx.log("[插件部署] 已刷新新版插件状态：L6Helper v${refreshed.pluginVersion}")
                             }
+                        }
+                    } catch (e: CarHelperIdentityMismatchException) {
+                        if (!ctx.isCancelled()) {
+                            handleCarHelperUnauthorized(e.message ?: "车机设备身份不匹配，请重新配对")
                         }
                     } catch (e: CarHelperApiException) {
                         if (e.statusCode == 401 && !ctx.isCancelled()) {
@@ -544,55 +662,55 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     fun startPairCarHelper(carIp: String, pluginPort: Int, pairingCode: String) {
         val cleanHost = LocalApkHttpServer.normalizeHost(carIp)
         coordinator.launchExclusive("正在与车机插件配对...", cancellable = true) { ctx ->
+            // S17: 新配对前清空旧车状态；先校验首次 status，遇 401/身份异常原子回滚不落盘失效凭证
+            coordinator.updateCarHelperStatus(null, error = null)
             ctx.log("========================================")
             ctx.log("[插件配对] 连接 ${LocalApkHttpServer.formatHostForUrl(cleanHost)}:$pluginPort 并校验 6 位配对码 ...")
-            val resp = carHelperClient.pair(
-                rawHost = cleanHost,
-                port = pluginPort,
-                code = pairingCode,
-                deviceName = "L6Download-1.7.0",
-                onConnectionOpened = ctx.registerResource,
-                onConnectionClosed = ctx.unregisterResource
-            )
-            ctx.registerSecret(resp.token)
-            try {
-                // 取消后绝不迟到写入配对状态
-                if (ctx.isCancelled()) throw CancellationException("配对任务已取消")
-                val pairing = CarHelperPairing(
-                    host = cleanHost,
-                    port = pluginPort,
-                    token = resp.token,
-                    deviceId = resp.deviceId,
-                    pairedAtMs = System.currentTimeMillis()
-                )
-                carHelperStore.save(pairing)
-                coordinator.updateCarHelperPairing(pairing)
-                coordinator.updatePluginDeployState(PluginDeployState.Idle)
-                ctx.log("[插件配对] 配对成功，凭证已绑定至 $cleanHost:$pluginPort 并保存于安全目录。")
-                val st = carHelperClient.status(
-                    rawHost = cleanHost,
-                    port = pluginPort,
-                    token = resp.token,
-                    onConnectionOpened = ctx.registerResource,
-                    onConnectionClosed = ctx.unregisterResource
-                )
-                if (!ctx.isCancelled()) {
-                    coordinator.updateCarHelperStatus(st, error = null)
-                    ctx.log("[插件状态] ${st.toDisplaySummary()}")
+            val outcome = pairAndVerifyAtomically(
+                client = carHelperClient,
+                store = carHelperStore,
+                cleanHost = cleanHost,
+                pluginPort = pluginPort,
+                pairingCode = pairingCode,
+                deviceName = "L6Download-1.7.1",
+                isCancelled = ctx.isCancelled,
+                registerResource = ctx.registerResource,
+                unregisterResource = ctx.unregisterResource,
+                registerSecret = ctx.registerSecret,
+                unregisterSecret = ctx.unregisterSecret,
+                onUnauthorized = { reason ->
+                    if (!ctx.isCancelled()) {
+                        handleCarHelperUnauthorized(reason)
+                    }
                 }
-            } finally {
-                ctx.unregisterSecret(resp.token)
+            )
+            if (outcome != null && !ctx.isCancelled()) {
+                val (finalPairing, st) = outcome
+                coordinator.updateCarHelperPairing(finalPairing)
+                coordinator.updatePluginDeployState(PluginDeployState.Idle)
+                coordinator.updateCarHelperStatus(st, error = null)
+                ctx.log("[插件配对] 配对与首次状态校验通过，凭证已绑定至 $cleanHost:$pluginPort (androidId=${finalPairing.carAndroidId.ifBlank { "未上报" }}) 并保存于安全目录。")
+                ctx.log("[插件状态] ${st.toDisplaySummary()}")
             }
         }
     }
 
     fun unpairCarHelper() {
-        carHelperStore.clear()
-        coordinator.updateCarHelperPairing(null)
-        coordinator.updateCarHelperStatus(null, error = null)
-        coordinator.updatePluginDeployState(PluginDeployState.Idle)
-        coordinator.setAwaitingPairingCode(false)
-        coordinator.appendLog("[插件配对] 已解除当前车机插件配对。")
+        try {
+            carHelperStore.clear()
+            coordinator.updateCarHelperPairing(null)
+            coordinator.updateCarHelperStatus(null, error = null)
+            coordinator.updatePluginDeployState(PluginDeployState.Idle)
+            coordinator.setAwaitingPairingCode(false)
+            coordinator.appendLog("[插件配对] 已解除当前车机插件配对。")
+        } catch (e: IOException) {
+            val err = "解除配对失败：无法删除旧凭证文件（已阻断继续复用）：${e.message ?: e.javaClass.simpleName}"
+            coordinator.updateCarHelperPairing(null)
+            coordinator.updateCarHelperStatus(null, error = err)
+            coordinator.updatePluginDeployState(PluginDeployState.Idle)
+            coordinator.setAwaitingPairingCode(true)
+            coordinator.appendLog("[错误] $err")
+        }
     }
 
     fun startQueryCarHelperStatus(carIp: String, pluginPort: Int) {
@@ -613,7 +731,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                 val st = carHelperClient.status(
                     rawHost = cleanHost,
                     port = pluginPort,
-                    token = pairing.token,
+                    pairing = pairing,
                     onConnectionOpened = ctx.registerResource,
                     onConnectionClosed = ctx.unregisterResource
                 )
@@ -621,6 +739,11 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                     coordinator.updateCarHelperStatus(st, error = null)
                     ctx.log("[插件状态]\n${st.toDisplaySummary()}")
                 }
+            } catch (e: CarHelperIdentityMismatchException) {
+                if (!ctx.isCancelled()) {
+                    handleCarHelperUnauthorized(e.message ?: "车机设备身份不匹配，请重新配对")
+                }
+                throw e
             } catch (e: CarHelperApiException) {
                 if (e.statusCode == 401 && !ctx.isCancelled()) {
                     handleCarHelperUnauthorized("车机配对凭证已失效 (HTTP 401)，请重新输入 6 位配对码")
@@ -658,7 +781,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                 val st = carHelperClient.ensureAdbShell(
                     rawHost = cleanHost,
                     port = pluginPort,
-                    token = pairing.token,
+                    pairing = pairing,
                     onConnectionOpened = ctx.registerResource,
                     onConnectionClosed = ctx.unregisterResource
                 )
@@ -666,6 +789,11 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                     coordinator.updateCarHelperStatus(st, error = null)
                     ctx.log("[插件ADB] 最新状态：\n${st.toDisplaySummary()}")
                 }
+            } catch (e: CarHelperIdentityMismatchException) {
+                if (!ctx.isCancelled()) {
+                    handleCarHelperUnauthorized(e.message ?: "车机设备身份不匹配，请重新配对")
+                }
+                throw e
             } catch (e: CarHelperApiException) {
                 if (e.statusCode == 401 && !ctx.isCancelled()) {
                     handleCarHelperUnauthorized("车机配对凭证已失效 (HTTP 401)，请重新输入 6 位配对码")
@@ -737,7 +865,10 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                 log = ctx.log,
                 onCarHelperUnauthorized = { reason ->
                     if (!ctx.isCancelled()) handleCarHelperUnauthorized(reason)
-                }
+                },
+                isCancelled = ctx.isCancelled,
+                onResourceOpened = ctx.registerResource,
+                onResourceClosed = ctx.unregisterResource
             )
             if (!ctx.isCancelled()) coordinator.recordCheck(ChannelCheck(mode, carIp, carPort, passed))
         }
@@ -746,14 +877,15 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     fun startInstall(config: InstallConfig) {
         val appCtx = getApplication<Application>()
         val savedPairing = carHelperStore.load()
+        val currentStatus = uiState.value.carHelperStatus
         coordinator.launchExclusive("取消当前任务（推送安装中...）", cancellable = true) { ctx ->
             val effectiveConfig = if (config.mode == ConnectionMode.CAR_HELPER) {
-                val matchedToken = savedPairing
-                    ?.takeIf { it.matchesTarget(config.carIp, config.carPort) }
-                    ?.token
+                val matchedStatus = currentStatus?.takeIf {
+                    savedPairing != null && savedPairing.matchesTarget(config.carIp, config.carPort)
+                }
                 config.copy(
                     helperPairing = savedPairing,
-                    helperToken = matchedToken,
+                    helperStatus = matchedStatus,
                     onUnauthorized = {
                         if (!ctx.isCancelled()) {
                             handleCarHelperUnauthorized("车机配对凭证已失效 (HTTP 401)，请重新输入 6 位配对码")
@@ -857,5 +989,78 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
         pluginSnapshot?.file?.delete()
         inspectScope.cancel()
         coordinator.shutdown()
+    }
+
+    companion object {
+        /**
+         * S17: 原子配对 + 首次 status 校验流程：
+         * 先完成 /pair 与首次 /status 校验；若遇 401/身份不匹配/取消/异常，绝不落盘失效凭证并触发统一失效回滚。
+         */
+        internal fun pairAndVerifyAtomically(
+            client: CarHelperClient,
+            store: CarHelperStore,
+            cleanHost: String,
+            pluginPort: Int,
+            pairingCode: String,
+            deviceName: String,
+            isCancelled: () -> Boolean = { false },
+            registerResource: (Closeable) -> Unit = {},
+            unregisterResource: (Closeable) -> Unit = {},
+            registerSecret: (String) -> Unit = {},
+            unregisterSecret: (String) -> Unit = {},
+            onUnauthorized: (String) -> Unit = {}
+        ): Pair<CarHelperPairing, CarHelperStatus>? {
+            val resp = client.pair(
+                rawHost = cleanHost,
+                port = pluginPort,
+                code = pairingCode,
+                deviceName = deviceName,
+                onConnectionOpened = registerResource,
+                onConnectionClosed = unregisterResource
+            )
+            registerSecret(resp.token)
+            try {
+                if (isCancelled()) throw CancellationException("配对任务已取消")
+                val candidate = CarHelperPairing(
+                    host = cleanHost,
+                    port = pluginPort,
+                    token = resp.token,
+                    deviceId = resp.deviceId,
+                    pairedAtMs = System.currentTimeMillis(),
+                    carAndroidId = resp.androidId,
+                    serverIdentity = resp.serverIdentity
+                )
+                val st = try {
+                    client.status(
+                        rawHost = cleanHost,
+                        port = pluginPort,
+                        pairing = candidate,
+                        onConnectionOpened = registerResource,
+                        onConnectionClosed = unregisterResource
+                    )
+                } catch (e: CarHelperIdentityMismatchException) {
+                    onUnauthorized(e.message ?: "首次配对设备身份不匹配，凭证未落盘，请重新配对")
+                    throw e
+                } catch (e: CarHelperApiException) {
+                    if (e.statusCode == 401) {
+                        onUnauthorized("首次配对状态校验返回 HTTP 401，已原子回滚且未保存失效凭证，请重新输入 6 位配对码")
+                    }
+                    throw e
+                }
+                if (isCancelled()) throw CancellationException("配对任务已取消")
+                val finalAndroidId = candidate.carAndroidId.ifBlank { st.androidId }
+                val finalIdentity = candidate.serverIdentity.ifBlank {
+                    st.serverIdentity.ifBlank { CarHelperPairing.computeServerIdentity(finalAndroidId) }
+                }
+                val finalPairing = candidate.copy(
+                    carAndroidId = finalAndroidId,
+                    serverIdentity = finalIdentity
+                )
+                store.save(finalPairing)
+                return finalPairing to st
+            } finally {
+                unregisterSecret(resp.token)
+            }
+        }
     }
 }

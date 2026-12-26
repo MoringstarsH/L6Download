@@ -64,7 +64,7 @@ internal class OverlayController(
                 val res = helperClient.setOverlay(
                     rawHost = target.host,
                     port = target.port,
-                    token = saved.token,
+                    pairing = saved,
                     packageName = app.packageName,
                     allow = allow,
                     onConnectionOpened = ctx.registerResource,
@@ -79,6 +79,11 @@ internal class OverlayController(
                     }
                 ctx.log("[悬浮窗] (车机插件) $summary")
                 screen.value = OverlayScreen.Message(summary)
+            } catch (e: CarHelperIdentityMismatchException) {
+                onUnauthorized(e.message ?: "车机设备身份不匹配，请重新配对")
+                val msg = e.message ?: "车机设备身份不匹配，请前往「车机插件」重新配对。"
+                ctx.log("[悬浮窗] 🚫 $msg")
+                screen.value = OverlayScreen.Message(msg)
             } catch (e: CarHelperApiException) {
                 if (e.statusCode == 401) {
                     onUnauthorized("配对凭证已失效，请重新配对")
@@ -121,7 +126,7 @@ internal class OverlayController(
                 val apps = helperClient.listApps(
                     rawHost = target.host,
                     port = target.port,
-                    token = saved.token,
+                    pairing = saved,
                     onConnectionOpened = ctx.registerResource,
                     onConnectionClosed = ctx.unregisterResource
                 )
@@ -130,6 +135,11 @@ internal class OverlayController(
             } catch (e: CancellationException) {
                 screen.value = OverlayScreen.Idle
                 throw e
+            } catch (e: CarHelperIdentityMismatchException) {
+                onUnauthorized(e.message ?: "车机设备身份不匹配，请重新配对")
+                val msg = e.message ?: "车机设备身份不匹配，请前往「车机插件」重新配对。"
+                ctx.log("[悬浮窗] 🚫 $msg")
+                screen.value = if (ctx.isCancelled()) OverlayScreen.Idle else OverlayScreen.Message(msg)
             } catch (e: CarHelperApiException) {
                 if (e.statusCode == 401) {
                     onUnauthorized("配对凭证已失效，请重新配对")
