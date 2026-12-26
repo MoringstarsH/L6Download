@@ -22,6 +22,7 @@ import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -193,7 +194,6 @@ class MainActivity : AppCompatActivity() {
                         if (findViewById<View>(R.id.connection).visibility != View.VISIBLE) {
                             findViewById<View>(R.id.hero).performClick()
                         }
-                        findViewById<View>(R.id.historyPanel).visibility = View.GONE
                         findViewById<androidx.core.widget.NestedScrollView>(R.id.mainScroll).scrollTo(0, 0)
                         etCarIp.requestFocus()
                     }
@@ -207,6 +207,10 @@ class MainActivity : AppCompatActivity() {
         observeViewModelState()
     }
 
+
+    private enum class Tool { MENU, OVERLAY, ADB }
+    private var tool = Tool.MENU
+    private var editingAddress = false
 
     private fun setupPages(saved: Bundle?) {
         val pages = findViewById<RadioGroup>(R.id.pages)
@@ -231,41 +235,78 @@ class MainActivity : AppCompatActivity() {
         }
         expanded(saved?.getBoolean("expanded") == true)
         toggle.setOnClickListener { expanded(options.visibility != View.VISIBLE) }
-        var editing = saved?.getBoolean("editing") == true
-        hero.setOnClickListener {
-            editing = !editing
-            connection.visibility = if (editing) View.VISIBLE else View.GONE
-            history.visibility = View.GONE
-            if (editing) scroll.post { scroll.smoothScrollTo(0, connection.top / 2) }
+        val back = findViewById<View>(R.id.toolBack)
+        val target = findViewById<TextView>(R.id.toolTarget)
+        editingAddress = saved?.getBoolean("editing") == true
+        var showingHistory = saved?.getBoolean("history") == true
+        val backCallback = object : OnBackPressedCallback(false) {
+            override fun handleOnBackPressed() { back.performClick() }
         }
-        findViewById<View>(R.id.fileRow).setOnClickListener { btnPickApk.performClick() }
-        findViewById<View>(R.id.history).setOnClickListener {
-            history.visibility = if (history.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-            scroll.scrollTo(0, 0)
-            if (history.visibility == View.VISIBLE) scrollLog.post(scrollDownRunnable)
-        }
-        fun display(more: Boolean) {
-            history.visibility = View.GONE
-            toolsCancel.visibility = if (more && viewModel.uiState.value.isRunning) View.VISIBLE else View.GONE
-            hero.visibility = if (more) View.GONE else View.VISIBLE
-            findViewById<View>(R.id.installPage).visibility = hero.visibility
-            findViewById<View>(R.id.installFooter).visibility = hero.visibility
-            connection.visibility = if (more || editing) View.VISIBLE else View.GONE
-            findViewById<View>(R.id.morePage).visibility = if (more) View.VISIBLE else View.GONE
+        onBackPressedDispatcher.addCallback(this, backCallback)
+
+        fun display() {
+            val more = pagesOnMore()
+            val home = !more && !showingHistory
+            val detail = more && tool != Tool.MENU && !showingHistory
+            fun View.show(visible: Boolean) {
+                visibility = if (visible) View.VISIBLE else View.GONE
+            }
+            backCallback.isEnabled = detail || showingHistory
+            back.show(backCallback.isEnabled)
+            history.show(showingHistory)
+            toolsCancel.show(more && viewModel.uiState.value.isRunning)
+            hero.show(home)
+            findViewById<View>(R.id.installPage).show(home)
+            findViewById<View>(R.id.installFooter).show(home)
+            connection.show(home && editingAddress)
+            findViewById<View>(R.id.morePage).show(more && !showingHistory)
+            findViewById<View>(R.id.toolMenu).show(tool == Tool.MENU)
+            target.show(detail)
+            findViewById<View>(R.id.overlayPanel).show(tool == Tool.OVERLAY)
+            findViewById<View>(R.id.layoutAdbControl).show(tool == Tool.ADB)
             findViewById<RadioButton>(R.id.tabInstall).textSize = if (more) 16f else 23f
             findViewById<RadioButton>(R.id.tabMore).textSize = if (more) 23f else 16f
             scroll.scrollTo(0, 0)
+            if (showingHistory) scrollLog.post(scrollDownRunnable)
         }
-        pages.setOnCheckedChangeListener { _, id -> display(id == R.id.tabMore) }
+        fun navigate(destination: Tool) {
+            tool = destination
+            showingHistory = false
+            display()
+        }
+        back.setOnClickListener { navigate(if (showingHistory) tool else Tool.MENU) }
+        findViewById<View>(R.id.history).setOnClickListener {
+            showingHistory = !showingHistory
+            display()
+        }
+        findViewById<View>(R.id.openHistory).setOnClickListener { findViewById<View>(R.id.history).performClick() }
+        findViewById<View>(R.id.openOverlay).setOnClickListener { navigate(Tool.OVERLAY) }
+        findViewById<View>(R.id.openAdb).setOnClickListener { navigate(Tool.ADB) }
+        hero.setOnClickListener {
+            editingAddress = !editingAddress
+            connection.visibility = if (editingAddress) View.VISIBLE else View.GONE
+            if (editingAddress) scroll.post { scroll.smoothScrollTo(0, connection.top / 2) }
+        }
+        target.setOnClickListener {
+            editingAddress = true
+            pages.check(R.id.tabInstall)
+            etCarIp.requestFocus()
+            scroll.post { scroll.smoothScrollTo(0, connection.top) }
+        }
+        findViewById<View>(R.id.fileRow).setOnClickListener { btnPickApk.performClick() }
         pages.check(if (saved?.getBoolean("more") == true) R.id.tabMore else R.id.tabInstall)
-        display(pages.checkedRadioButtonId == R.id.tabMore)
+        tool = Tool.values().firstOrNull { it.name == saved?.getString("tool") } ?: Tool.MENU
+        pages.setOnCheckedChangeListener { _, _ -> navigate(Tool.MENU) }
+        findViewById<View>(R.id.tabMore).setOnClickListener { navigate(Tool.MENU) }
+        findViewById<View>(R.id.tabInstall).setOnClickListener { navigate(Tool.MENU) }
+        display()
         etCarPort.doAfterTextChanged { updateChannel() }
         etCarIp.doAfterTextChanged { updateChannel() }
         etPhoneIp.doAfterTextChanged { updateOptions() }
         cbCleanup.setOnCheckedChangeListener { _, _ -> updateOptions() }
         updateOptions()
         updateChannel()
-        findViewById<Button>(R.id.btnLocal).setOnClickListener { showLocalAdbSetupDialog() }
+        findViewById<View>(R.id.btnLocal).setOnClickListener { showLocalAdbSetupDialog() }
         findViewById<Button>(R.id.cancelTask).setOnClickListener { viewModel.cancelActiveTask() }
         val portField = findViewById<EditText>(R.id.overlayPort)
         val prefs = getSharedPreferences("flyme_installer_prefs", Context.MODE_PRIVATE)
@@ -314,6 +355,13 @@ class MainActivity : AppCompatActivity() {
     private fun updateChannel() {
         val state = viewModel.uiState.value
         val host = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
+        findViewById<TextView>(R.id.toolTarget).text =
+            if (host.isBlank()) "前往首页选择车机" else "当前车机\n$host"
+        val ready = host.isNotBlank() && !state.isRunning
+        findViewById<Button>(R.id.btnOverlay).isEnabled = ready
+        btnQueryAdb.isEnabled = ready
+        btnEnableAdb.isEnabled = ready
+        btnDisableAdb.isEnabled = ready
         val port = etCarPort.text.toString().toIntOrNull()
         val mode = if (rbAdb.isChecked) ConnectionMode.ADB else ConnectionMode.TELNET_HTTP
         val channel = if (rbAdb.isChecked) "ADB" else "Telnet"
@@ -342,8 +390,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
-        outState.putBoolean("editing", findViewById<View>(R.id.connection).visibility == View.VISIBLE &&
-            findViewById<RadioButton>(R.id.tabInstall).isChecked)
+        outState.putBoolean("editing", editingAddress)
+        outState.putString("tool", tool.name)
+        outState.putBoolean("history", findViewById<View>(R.id.historyPanel).visibility == View.VISIBLE)
         outState.putBoolean("expanded", findViewById<View>(R.id.options).visibility == View.VISIBLE)
         outState.putBoolean("more", findViewById<RadioButton>(R.id.tabMore).isChecked)
         super.onSaveInstanceState(outState)
@@ -421,8 +470,7 @@ class MainActivity : AppCompatActivity() {
                     state.canCancel -> "取消当前任务"
                     else -> state.statusText
                 }
-                findViewById<Button>(R.id.btnOverlay).isEnabled = !running
-                findViewById<Button>(R.id.btnLocal).isEnabled = !running
+                findViewById<View>(R.id.btnLocal).isEnabled = !running
                 findViewById<EditText>(R.id.overlayPort).isEnabled = !running
                 etCarIp.isEnabled = !running
                 findViewById<Button>(R.id.cancelTask).apply {
@@ -441,9 +489,6 @@ class MainActivity : AppCompatActivity() {
                 btnTestConn.isEnabled = !running
                 rbAdb.isEnabled = !running
                 rbTelnet.isEnabled = !running
-                btnQueryAdb.isEnabled = !running
-                btnEnableAdb.isEnabled = !running
-                btnDisableAdb.isEnabled = !running
                 tvAdbStatus.text = state.adbStatusText
 
                 updateChannel()

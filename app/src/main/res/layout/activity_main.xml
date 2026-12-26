@@ -45,6 +45,13 @@
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:paddingBottom="12dp">
+            <TextView style="@style/ToolRow"
+                android:id="@+id/toolBack"
+                android:minHeight="48dp"
+                android:drawableStart="@drawable/ic_back"
+                android:drawableEnd="@null"
+                android:text="返回"
+                android:visibility="gone" />
             <LinearLayout style="@style/Panel"
                 android:background="@drawable/ink"
                 android:paddingTop="8dp"
@@ -375,7 +382,70 @@
                 android:id="@+id/morePage"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content">
-                <LinearLayout style="@style/Panel">
+                <LinearLayout
+                    android:id="@+id/toolMenu"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+                    <TextView style="@style/ToolGroup" android:text="应用管理" />
+                    <LinearLayout style="@style/ToolRow"
+                        android:id="@+id/openOverlay"
+                        android:orientation="horizontal">
+                        <ImageView
+                            android:layout_width="23dp"
+                            android:layout_height="23dp"
+                            android:importantForAccessibility="no"
+                            android:src="@drawable/ic_overlay" />
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:layout_marginStart="14dp"
+                            android:orientation="vertical">
+                            <TextView style="@style/Heading"
+                                android:textSize="16sp"
+                                android:text="悬浮窗权限" />
+                            <TextView style="@style/Label"
+                                android:textSize="13sp"
+                                android:layout_marginTop="3dp"
+                                android:text="需要已授权的车机 ADB 连接" />
+                        </LinearLayout>
+                        <ImageView
+                            android:layout_width="17dp"
+                            android:layout_height="17dp"
+                            android:importantForAccessibility="no"
+                            android:src="@drawable/ic_next" />
+                    </LinearLayout>
+                    <TextView style="@style/ToolGroup" android:text="连接与诊断" />
+                    <TextView style="@style/ToolRow"
+                        android:id="@+id/openAdb"
+                        android:drawableStart="@drawable/ic_terminal"
+                        android:text="车机 ADB" />
+                    <View style="@style/ToolDivider" />
+                    <TextView style="@style/ToolRow"
+                        android:id="@+id/btnLocal"
+                        android:drawableStart="@drawable/ic_phone"
+                        android:text="手机无线调试" />
+                    <View style="@style/ToolDivider" />
+                    <TextView style="@style/ToolRow"
+                        android:id="@+id/openHistory"
+                        android:drawableStart="@drawable/ic_history"
+                        android:text="操作记录" />
+                </LinearLayout>
+                <TextView style="@style/ToolRow"
+                    android:id="@+id/toolTarget"
+                    android:background="@drawable/apk_row"
+                    android:foreground="?attr/selectableItemBackground"
+                    android:padding="14dp"
+                    android:paddingLeft="14dp"
+                    android:paddingRight="14dp"
+                    android:textSize="14sp"
+                    android:textStyle="normal"
+                    android:minHeight="56dp"
+                    android:visibility="gone" />
+                <LinearLayout style="@style/Panel"
+                    android:visibility="gone"
+                    android:id="@+id/overlayPanel">
                     <TextView style="@style/Heading"
                         android:text="悬浮窗权限" />
                     <TextView style="@style/Label"
@@ -396,9 +466,10 @@
                         android:text="仅处理用户 0，不会重启应用。" />
                 </LinearLayout>
                 <LinearLayout style="@style/Panel"
+                    android:visibility="gone"
                     android:id="@+id/layoutAdbControl">
                     <TextView style="@style/Heading"
-                        android:text="ADB 辅助" />
+                        android:text="车机 ADB" />
                     <TextView style="@style/Label"
                         android:id="@+id/tvAdbStatus"
                         android:text="通过 Telnet 23 查询或控制车机 ADB。" />
@@ -423,11 +494,6 @@
                             android:text="关闭 ADB" />
                     </LinearLayout>
                 </LinearLayout>
-                <Button style="@style/Action.Soft"
-                    android:id="@+id/btnLocal"
-                    android:text="手机无线调试配对" />
-                <TextView style="@style/Label"
-                    android:text="手机配对仅用于查找热点设备。" />
             </LinearLayout>
             <Button style="@style/Action.Soft"
                 android:visibility="gone"
