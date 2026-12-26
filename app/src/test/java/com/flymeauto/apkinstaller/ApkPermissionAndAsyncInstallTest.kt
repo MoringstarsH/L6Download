@@ -190,7 +190,7 @@ class ApkPermissionAndAsyncInstallTest {
                 cmd.startsWith("dumpsys package ") ->
                     ShellResult(0, grantedPerms.joinToString("\n") { "    $it: granted=true" })
                 cmd.startsWith("pm grant ") -> {
-                    val perm = cmd.trim().split(Regex("""\s+"""))[4]
+                    val perm = cmd.trim().split(Regex("""\s+"""))[5]
                     grantedPerms.add(perm)
                     ShellResult(0, "")
                 }
