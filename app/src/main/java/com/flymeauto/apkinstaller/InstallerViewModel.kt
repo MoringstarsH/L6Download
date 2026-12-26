@@ -27,7 +27,10 @@ data class ScanDialogEvent(
     val targetPort: Int
 )
 
+data class ChannelCheck(val mode: ConnectionMode, val host: String, val port: Int, val passed: Boolean)
+
 data class InstallerUiState(
+    val lastCheck: ChannelCheck? = null,
     val isRunning: Boolean = false,
     val canCancel: Boolean = false,
     val statusText: String = "一键推送并安装到车机",
@@ -96,6 +99,10 @@ class TaskCoordinator(
         _uiState.update {
             it.copy(selectedTargetIp = ip, selectedTargetIface = iface)
         }
+    }
+
+    fun recordCheck(check: ChannelCheck?) {
+        _uiState.update { it.copy(lastCheck = check) }
     }
 
     fun updateAdbStatusText(text: String) {
@@ -298,13 +305,15 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     fun startTestConnection(mode: ConnectionMode, carIp: String, carPort: Int) {
         val appCtx = getApplication<Application>()
         coordinator.launchExclusive("正在测试连接...", cancellable = true) { ctx ->
-            HotspotIpv6Scanner.testConnection(
+            coordinator.recordCheck(null)
+            val passed = HotspotIpv6Scanner.testConnection(
                 context = appCtx,
                 mode = mode,
                 rawHost = carIp,
                 port = carPort,
                 log = ctx.log
             )
+            if (!ctx.isCancelled()) coordinator.recordCheck(ChannelCheck(mode, carIp, carPort, passed))
         }
     }
 
@@ -321,6 +330,10 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                 onSecretUnregistered = ctx.unregisterSecret
             )
             val result = engine.execute(config)
+            if (!ctx.isCancelled()) {
+                if (result.outcome != InstallOutcome.SUCCESS) coordinator.recordCheck(null)
+                ctx.log("[安装结果] " + result.message)
+            }
             if (result.outcome == InstallOutcome.FAILED && !result.installInvoked) {
                 ctx.log("[流程结束] 阶段=${result.stage} | 未进入安装步骤 | 原因: ${result.message}")
             }

@@ -1,10 +1,11 @@
 <resources>
     <style name="Theme.FlymeAutoInstaller" parent="Theme.MaterialComponents.Light.NoActionBar">
-        <item name="colorPrimary">#007969</item>
+        <item name="colorPrimary">#215DF3</item>
         <item name="colorPrimaryVariant">#14283B</item>
-        <item name="colorSecondary">#007969</item>
-        <item name="android:windowBackground">#F0F4F6</item>
-        <item name="android:statusBarColor">#14283B</item>
+        <item name="colorSecondary">#215DF3</item>
+        <item name="android:windowBackground">#FFFFFF</item>
+        <item name="android:statusBarColor">#FFFFFF</item>
+        <item name="android:windowLightStatusBar">true</item>
         <item name="android:navigationBarColor">#14283B</item>
     </style>
     <style name="Panel">
@@ -51,20 +52,19 @@
         <item name="elevation">0dp</item>
     </style>
     <style name="Action.Soft">
-        <item name="backgroundTint">#DEF3EE</item>
-        <item name="android:textColor">#00665A</item>
+        <item name="backgroundTint">#EAF1FF</item>
+        <item name="android:textColor">#215BD7</item>
     </style>
     <style name="Tab">
-        <item name="android:layout_width">0dp</item>
-        <item name="android:layout_weight">1</item>
+        <item name="android:layout_width">wrap_content</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:minHeight">48dp</item>
         <item name="android:gravity">center</item>
         <item name="android:button">@null</item>
         <item name="buttonCompat">@null</item>
+        <item name="android:background">?attr/selectableItemBackgroundBorderless</item>
         <item name="android:textColor">@color/tab_text</item>
-        <item name="android:background">@drawable/tab</item>
         <item name="android:textStyle">bold</item>
-        <item name="android:textSize">15sp</item>
+        <item name="android:textSize">16sp</item>
     </style>
 </resources>

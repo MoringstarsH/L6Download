@@ -188,7 +188,18 @@ class MainActivity : AppCompatActivity() {
                     viewModel.cancelActiveTask()
                 }
             } else {
-                startInstall()
+                when {
+                    etCarIp.text.isNullOrBlank() -> {
+                        if (findViewById<View>(R.id.connection).visibility != View.VISIBLE) {
+                            findViewById<View>(R.id.hero).performClick()
+                        }
+                        findViewById<View>(R.id.historyPanel).visibility = View.GONE
+                        findViewById<androidx.core.widget.NestedScrollView>(R.id.mainScroll).scrollTo(0, 0)
+                        etCarIp.requestFocus()
+                    }
+                    state.selectedApkUri == null -> btnPickApk.performClick()
+                    else -> startInstall()
+                }
             }
         }
 
@@ -200,24 +211,59 @@ class MainActivity : AppCompatActivity() {
     private fun setupPages(saved: Bundle?) {
         val pages = findViewById<RadioGroup>(R.id.pages)
         val options = findViewById<View>(R.id.options)
-        val toggle = findViewById<Button>(R.id.toggleOptions)
+        val toggle = findViewById<View>(R.id.toggleOptions)
+        val scroll = findViewById<androidx.core.widget.NestedScrollView>(R.id.mainScroll)
+        val connection = findViewById<View>(R.id.connection)
+        val history = findViewById<View>(R.id.historyPanel)
+        val hero = findViewById<View>(R.id.hero)
+        val toolsCancel = findViewById<Button>(R.id.cancelTask)
+        // Keep the bitmap's intrinsic pixels out of the layout measurement.
+        hero.addOnLayoutChangeListener { v, left, _, right, _, _, _, _, _ ->
+            val density = resources.displayMetrics.density
+            val height = ((right - left) * 0.62f).coerceIn(202 * density, 238 * density)
+            val required = maxOf(height, v.findViewById<View>(R.id.heroContent).measuredHeight.toFloat()).toInt()
+            if (required != v.layoutParams.height) v.layoutParams = v.layoutParams.apply { this.height = required }
+        }
         fun expanded(show: Boolean) {
             options.visibility = if (show) View.VISIBLE else View.GONE
-            toggle.text = if (show) "收起传输与安装选项  −" else "传输与安装选项  ＋"
+            findViewById<View>(R.id.optionArrow).rotation = if (show) 90f else 0f
+            if (show) scroll.post { scroll.smoothScrollTo(0, findViewById<View>(R.id.installPage).top + toggle.top) }
         }
         expanded(saved?.getBoolean("expanded") == true)
         toggle.setOnClickListener { expanded(options.visibility != View.VISIBLE) }
+        var editing = saved?.getBoolean("editing") == true
+        hero.setOnClickListener {
+            editing = !editing
+            connection.visibility = if (editing) View.VISIBLE else View.GONE
+            history.visibility = View.GONE
+            if (editing) scroll.post { scroll.smoothScrollTo(0, connection.top / 2) }
+        }
+        findViewById<View>(R.id.fileRow).setOnClickListener { btnPickApk.performClick() }
+        findViewById<View>(R.id.history).setOnClickListener {
+            history.visibility = if (history.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            scroll.scrollTo(0, 0)
+            if (history.visibility == View.VISIBLE) scrollLog.post(scrollDownRunnable)
+        }
         fun display(more: Boolean) {
-            findViewById<View>(R.id.installPage).visibility = if (more) View.GONE else View.VISIBLE
-            findViewById<View>(R.id.installConnect).visibility = if (more) View.GONE else View.VISIBLE
+            history.visibility = View.GONE
+            toolsCancel.visibility = if (more && viewModel.uiState.value.isRunning) View.VISIBLE else View.GONE
+            hero.visibility = if (more) View.GONE else View.VISIBLE
+            findViewById<View>(R.id.installPage).visibility = hero.visibility
+            findViewById<View>(R.id.installFooter).visibility = hero.visibility
+            connection.visibility = if (more || editing) View.VISIBLE else View.GONE
             findViewById<View>(R.id.morePage).visibility = if (more) View.VISIBLE else View.GONE
-            val scroll = findViewById<androidx.core.widget.NestedScrollView>(R.id.mainScroll)
+            findViewById<RadioButton>(R.id.tabInstall).textSize = if (more) 16f else 23f
+            findViewById<RadioButton>(R.id.tabMore).textSize = if (more) 23f else 16f
             scroll.scrollTo(0, 0)
         }
         pages.setOnCheckedChangeListener { _, id -> display(id == R.id.tabMore) }
-        if (saved?.getBoolean("more") == true) pages.check(R.id.tabMore)
+        pages.check(if (saved?.getBoolean("more") == true) R.id.tabMore else R.id.tabInstall)
         display(pages.checkedRadioButtonId == R.id.tabMore)
         etCarPort.doAfterTextChanged { updateChannel() }
+        etCarIp.doAfterTextChanged { updateChannel() }
+        etPhoneIp.doAfterTextChanged { updateOptions() }
+        cbCleanup.setOnCheckedChangeListener { _, _ -> updateOptions() }
+        updateOptions()
         updateChannel()
         findViewById<Button>(R.id.btnLocal).setOnClickListener { showLocalAdbSetupDialog() }
         findViewById<Button>(R.id.cancelTask).setOnClickListener { viewModel.cancelActiveTask() }
@@ -256,13 +302,48 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun pagesOnMore() = findViewById<RadioButton>(R.id.tabMore).isChecked
+
+    private fun updateOptions() {
+        val address = if (phoneIpManuallyEdited) "手动地址" else "自动匹配地址"
+        val transport = if (rbAdb.isChecked) "ADB" else address
+        val cleanup = if (cbCleanup.isChecked) "安装后清理" else "保留临时文件"
+        findViewById<TextView>(R.id.optionSummary).text = "$transport · $cleanup"
+    }
+
     private fun updateChannel() {
+        val state = viewModel.uiState.value
+        val host = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
+        val port = etCarPort.text.toString().toIntOrNull()
+        val mode = if (rbAdb.isChecked) ConnectionMode.ADB else ConnectionMode.TELNET_HTTP
         val channel = if (rbAdb.isChecked) "ADB" else "Telnet"
-        findViewById<TextView>(R.id.channelLabel).text = "$channel  ·  " +
-            etCarPort.text.toString().ifBlank { "未填写端口" }
+        val check = state.lastCheck?.takeIf { it.mode == mode && it.host == host && it.port == port }
+        val status = when {
+            host.isBlank() -> "未选择车机"
+            check == null -> "未测试"
+            check.passed -> "测试通过"
+            else -> "连接失败"
+        }
+        val label = findViewById<TextView>(R.id.channelLabel)
+        label.text = "●  $status   ·   $channel"
+        findViewById<View>(R.id.hero).contentDescription = "吉利银河，$status，$channel，切换车机"
+        label.setTextColor(Color.parseColor(when (check?.passed) {
+            true -> "#8CF6D5"
+            false -> "#FFBBB7"
+            null -> "#DFECFF"
+        }))
+        findViewById<TextView>(R.id.switchLabel).text = if (host.isBlank()) "选择" else "切换"
+        if (!state.isRunning) btnInstall.text = when {
+            host.isBlank() -> "选择车机"
+            state.selectedApkUri == null -> "选择安装包"
+            else -> "推送并安装"
+        }
+        updateOptions()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("editing", findViewById<View>(R.id.connection).visibility == View.VISIBLE &&
+            findViewById<RadioButton>(R.id.tabInstall).isChecked)
         outState.putBoolean("expanded", findViewById<View>(R.id.options).visibility == View.VISIBLE)
         outState.putBoolean("more", findViewById<RadioButton>(R.id.tabMore).isChecked)
         super.onSaveInstanceState(outState)
@@ -345,7 +426,7 @@ class MainActivity : AppCompatActivity() {
                 findViewById<EditText>(R.id.overlayPort).isEnabled = !running
                 etCarIp.isEnabled = !running
                 findViewById<Button>(R.id.cancelTask).apply {
-                    visibility = if (running) View.VISIBLE else View.GONE
+                    visibility = if (running && pagesOnMore()) View.VISIBLE else View.GONE
                     isEnabled = state.canCancel
                     text = if (state.canCancel) "取消当前任务" else state.statusText
                 }
@@ -365,15 +446,24 @@ class MainActivity : AppCompatActivity() {
                 btnDisableAdb.isEnabled = !running
                 tvAdbStatus.text = state.adbStatusText
 
-                if (state.selectedApkUri != null) {
-                    tvSelectedFile.text = "${state.selectedApkName} (${formatSize(state.selectedApkSize)})"
+                updateChannel()
+                val selected = state.selectedApkUri != null
+                btnPickApk.text = if (selected) "更换" else "选择"
+                findViewById<View>(R.id.fileRow).isEnabled = !running
+                findViewById<TextView>(R.id.fileInfo).text = if (selected)
+                    formatSize(state.selectedApkSize) + " · 手机存储" else "从手机存储选择"
+                if (selected) {
+                    tvSelectedFile.text = state.selectedApkName
                 } else {
-                    tvSelectedFile.text = "未选择文件"
+                    tvSelectedFile.text = "选择本地 APK"
                 }
 
                 if (state.logText != lastRenderedLog) {
                     lastRenderedLog = state.logText
                     tvLog.text = state.logText
+                    val last = state.logText.trim().substringAfterLast('\n').substringAfter("] ")
+                    findViewById<TextView>(R.id.feedback).text =
+                        if (last.isBlank() || last.contains("输入车机地址或查找热点设备")) "请在驻车状态下操作" else last
                     scrollLog.removeCallbacks(scrollDownRunnable)
                     scrollLog.post(scrollDownRunnable)
                 }

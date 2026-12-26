@@ -1,119 +1,299 @@
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:orientation="vertical"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:paddingLeft="16dp"
-    android:paddingRight="16dp"
-    android:layout_width="match_parent">
+    android:orientation="vertical"
+    android:paddingLeft="18dp"
+    android:paddingRight="18dp">
     <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:layout_marginTop="16dp"
-        android:layout_marginBottom="14dp"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content">
-        <ImageView
-            android:src="@drawable/mark"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:importantForAccessibility="no" />
-        <TextView style="@style/Heading"
-            android:textSize="21sp"
-            android:layout_marginStart="10dp"
+        android:minHeight="76dp">
+        <RadioGroup
             android:layout_width="0dp"
-            android:layout_weight="1"
-            android:text="L6Download" />
-        <TextView style="@style/Label"
-            android:layout_width="wrap_content"
-            android:layout_marginTop="0dp"
-            android:fontFamily="monospace"
-            android:text="1.4.0" />
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:id="@+id/pages"
+            android:layout_weight="1">
+            <RadioButton style="@style/Tab"
+                android:checked="true"
+                android:id="@+id/tabInstall"
+                android:text="安装 APK" />
+            <RadioButton style="@style/Tab"
+                android:id="@+id/tabMore"
+                android:text="更多能力"
+                android:layout_marginStart="18dp" />
+        </RadioGroup>
+        <ImageButton
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:src="@drawable/ic_history"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="操作记录"
+            android:id="@+id/history" />
     </LinearLayout>
-    <RadioGroup
-        android:orientation="horizontal"
-        android:padding="4dp"
-        android:background="@drawable/nav"
-        android:id="@+id/pages"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content">
-        <RadioButton style="@style/Tab"
-            android:checked="true"
-            android:id="@+id/tabInstall"
-            android:text="安装 APK" />
-        <RadioButton style="@style/Tab"
-            android:id="@+id/tabMore"
-            android:text="更多能力" />
-    </RadioGroup>
     <androidx.core.widget.NestedScrollView
+        android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
         android:fillViewport="true"
-        android:id="@+id/mainScroll"
-        android:layout_width="match_parent">
+        android:id="@+id/mainScroll">
         <LinearLayout
-            android:orientation="vertical"
-            android:paddingBottom="24dp"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content">
-            <LinearLayout style="@style/Panel">
-                <TextView style="@style/Heading"
-                    android:text="目标车机" />
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingBottom="12dp">
+            <LinearLayout style="@style/Panel"
+                android:background="@drawable/ink"
+                android:paddingTop="8dp"
+                android:id="@+id/historyPanel"
+                android:visibility="gone">
+                <LinearLayout
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content">
+                    <TextView style="@style/Heading"
+                        android:textColor="#FFFFFF"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
+                        android:text="操作记录" />
+                    <Button style="@style/Action.Soft"
+                        android:layout_width="wrap_content"
+                        android:minHeight="48dp"
+                        android:layout_marginTop="0dp"
+                        android:id="@+id/btnClearLog"
+                        android:text="清空" />
+                </LinearLayout>
+                <ScrollView
+                    android:layout_height="360dp"
+                    android:nestedScrollingEnabled="true"
+                    android:id="@+id/scrollLog"
+                    android:layout_width="match_parent">
+                    <TextView style="@style/Label"
+                        android:textColor="#C6EAE4"
+                        android:fontFamily="monospace"
+                        android:textSize="13sp"
+                        android:textIsSelectable="true"
+                        android:id="@+id/tvLog" />
+                </ScrollView>
+            </LinearLayout>
+            <FrameLayout
+                android:layout_width="match_parent"
+                android:layout_height="212dp"
+                android:contentDescription="切换车机"
+                android:clickable="true"
+                android:focusable="true"
+                android:foreground="?attr/selectableItemBackground"
+                android:id="@+id/hero">
+                <ImageView
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:src="@drawable/galaxy_sky"
+                    android:importantForAccessibility="no"
+                    android:scaleType="fitXY" />
+                <LinearLayout android:id="@+id/heroContent"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:gravity="center"
+                    android:layout_gravity="center"
+                    android:paddingTop="40dp"
+                    android:paddingBottom="38dp">
+                    <ImageView
+                        android:layout_width="76dp"
+                        android:layout_height="36dp"
+                        android:src="@drawable/galaxy_badge"
+                        android:importantForAccessibility="no" />
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="吉利银河"
+                        android:textSize="21sp"
+                        android:textColor="#FFFFFF"
+                        android:textStyle="bold"
+                        android:gravity="center"
+                        android:letterSpacing="0.08"
+                        android:layout_marginTop="6dp" />
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="未选择车机"
+                        android:textSize="13sp"
+                        android:textColor="#DFECFF"
+                        android:gravity="center"
+                        android:layout_marginTop="5dp"
+                        android:id="@+id/channelLabel" />
+                </LinearLayout>
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="切换"
+                    android:textSize="13sp"
+                    android:textColor="#FFFFFF"
+                    android:layout_gravity="top|end"
+                    android:layout_marginEnd="16dp"
+                    android:layout_marginTop="14dp"
+                    android:drawableStart="@drawable/ic_swap"
+                    android:drawablePadding="5dp"
+                    android:id="@+id/switchLabel" />
+            </FrameLayout>
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone"
+                android:paddingTop="8dp"
+                android:id="@+id/connection">
                 <EditText style="@style/Field"
                     android:hint="输入 IPv6 或 IPv4 地址"
                     android:inputType="textVisiblePassword|textNoSuggestions"
                     android:id="@+id/etCarIp" />
                 <LinearLayout
-                    android:orientation="vertical"
-                    android:id="@+id/installConnect"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content">
-                    <LinearLayout
-                        android:orientation="horizontal"
-                        android:gravity="center_vertical"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content">
-                        <Button style="@style/Action.Soft"
-                            android:layout_width="0dp"
-                            android:layout_weight="1"
-                            android:id="@+id/btnScanHotspot"
-                            android:text="查找热点设备" />
-                        <Button style="@style/Action.Soft"
-                            android:layout_marginStart="8dp"
-                            android:layout_width="0dp"
-                            android:layout_weight="1"
-                            android:id="@+id/btnTestConn"
-                            android:text="测试连接" />
-                    </LinearLayout>
-                    <TextView style="@style/Label"
-                        android:textColor="#006B5E"
-                        android:layout_marginTop="0dp"
-                        android:id="@+id/channelLabel"
-                        android:text="Telnet  ·  23" />
+                    <Button style="@style/Action.Soft"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
+                        android:id="@+id/btnScanHotspot"
+                        android:text="查找热点设备" />
+                    <Button style="@style/Action.Soft"
+                        android:layout_marginStart="8dp"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
+                        android:id="@+id/btnTestConn"
+                        android:text="测试连接" />
                 </LinearLayout>
             </LinearLayout>
             <LinearLayout
-                android:orientation="vertical"
-                android:id="@+id/installPage"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content">
-                <LinearLayout style="@style/Panel">
-                    <TextView style="@style/Heading"
-                        android:text="安装包" />
-                    <TextView style="@style/Label"
-                        android:textIsSelectable="true"
-                        android:id="@+id/tvSelectedFile"
-                        android:text="未选择文件" />
-                    <Button style="@style/Action.Soft"
-                        android:id="@+id/btnPickApk"
-                        android:text="选择本地 APK" />
-                    <Button style="@style/Action"
-                        android:textSize="17sp"
-                        android:minHeight="62dp"
-                        android:id="@+id/btnInstall"
-                        android:text="推送并安装" />
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:id="@+id/installPage">
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:layout_marginTop="18dp">
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:text="安装包"
+                        android:textSize="18sp"
+                        android:textColor="#131E32"
+                        android:textStyle="bold"
+                        android:layout_weight="1" />
+                    <Button
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp"
+                        android:text="选择"
+                        android:textColor="#215BD7"
+                        android:textSize="14sp"
+                        android:minWidth="48dp"
+                        android:padding="0dp"
+                        android:id="@+id/btnPickApk" style="@style/Widget.MaterialComponents.Button.TextButton" />
                 </LinearLayout>
-                <Button style="@style/Action.Soft"
-                    android:id="@+id/toggleOptions"
-                    android:text="传输与安装选项  ＋" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:background="@drawable/apk_row"
+                    android:padding="16dp"
+                    android:minHeight="90dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:foreground="?attr/selectableItemBackground"
+                    android:id="@+id/fileRow">
+                    <ImageView
+                        android:layout_width="46dp"
+                        android:layout_height="52dp"
+                        android:src="@drawable/apk_document"
+                        android:importantForAccessibility="no" />
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:layout_marginStart="14dp"
+                        android:layout_marginEnd="6dp"
+                        android:layout_weight="1">
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="选择本地 APK"
+                            android:textSize="16sp"
+                            android:textColor="#131E32"
+                            android:textStyle="bold"
+                            android:maxLines="2"
+                            android:ellipsize="end"
+                            android:id="@+id/tvSelectedFile" />
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="从手机存储选择"
+                            android:textSize="13sp"
+                            android:textColor="#60718B"
+                            android:layout_marginTop="4dp"
+                            android:id="@+id/fileInfo" />
+                    </LinearLayout>
+                    <ImageView
+                        android:layout_width="18dp"
+                        android:layout_height="18dp"
+                        android:src="@drawable/ic_next"
+                        android:importantForAccessibility="no" />
+                </LinearLayout>
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:layout_marginTop="15dp"
+                    android:minHeight="76dp"
+                    android:background="?attr/selectableItemBackground"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:id="@+id/toggleOptions">
+                    <ImageView
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:src="@drawable/ic_tune"
+                        android:importantForAccessibility="no"
+                        android:layout_marginStart="5dp" />
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:layout_marginStart="14dp"
+                        android:layout_weight="1">
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="安装选项"
+                            android:textSize="16sp"
+                            android:textColor="#131E32"
+                            android:textStyle="bold" />
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="自动匹配地址"
+                            android:textSize="13sp"
+                            android:textColor="#60718B"
+                            android:layout_marginTop="3dp"
+                            android:id="@+id/optionSummary" />
+                    </LinearLayout>
+                    <ImageView
+                        android:layout_width="18dp"
+                        android:layout_height="18dp"
+                        android:src="@drawable/ic_next"
+                        android:importantForAccessibility="no"
+                        android:id="@+id/optionArrow" />
+                </LinearLayout>
                 <LinearLayout style="@style/Panel"
                     android:visibility="gone"
                     android:id="@+id/options">
@@ -253,39 +433,34 @@
                 android:visibility="gone"
                 android:id="@+id/cancelTask"
                 android:text="取消当前任务" />
-            <LinearLayout style="@style/Panel"
-                android:background="@drawable/ink"
-                android:paddingTop="8dp">
-                <LinearLayout
-                    android:orientation="horizontal"
-                    android:gravity="center_vertical"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content">
-                    <TextView style="@style/Heading"
-                        android:textColor="#FFFFFF"
-                        android:layout_width="0dp"
-                        android:layout_weight="1"
-                        android:text="操作记录" />
-                    <Button style="@style/Action.Soft"
-                        android:layout_width="wrap_content"
-                        android:minHeight="48dp"
-                        android:layout_marginTop="0dp"
-                        android:id="@+id/btnClearLog"
-                        android:text="清空" />
-                </LinearLayout>
-                <ScrollView
-                    android:layout_height="154dp"
-                    android:nestedScrollingEnabled="true"
-                    android:id="@+id/scrollLog"
-                    android:layout_width="match_parent">
-                    <TextView style="@style/Label"
-                        android:textColor="#C6EAE4"
-                        android:fontFamily="monospace"
-                        android:textSize="13sp"
-                        android:textIsSelectable="true"
-                        android:id="@+id/tvLog" />
-                </ScrollView>
-            </LinearLayout>
+
         </LinearLayout>
     </androidx.core.widget.NestedScrollView>
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingBottom="12dp"
+        android:id="@+id/installFooter">
+        <Button style="@style/Action"
+            android:textSize="17sp"
+            android:minHeight="66dp"
+            android:id="@+id/btnInstall"
+            android:text="推送并安装"
+            app:icon="@drawable/ic_upload"
+            app:cornerRadius="18dp"
+            app:iconGravity="textStart" />
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="请在驻车状态下操作"
+            android:textSize="12sp"
+            android:textColor="#64748B"
+            android:gravity="center"
+            android:maxLines="2"
+            android:ellipsize="end"
+            android:accessibilityLiveRegion="polite"
+            android:layout_marginTop="4dp"
+            android:id="@+id/feedback" />
+    </LinearLayout>
 </LinearLayout>
