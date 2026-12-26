@@ -160,9 +160,8 @@ class MainActivity : AppCompatActivity() {
 
         carHelperController = CarHelperDetailController(
             activity = this,
-            host = object : CarHelperDetailHost {
+            host = object : CarHelperDetailHost(helperPortReader) {
                 override fun currentCarHost(): String = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
-                override fun currentHelperPort(): Int = currentHelperPort()
                 override fun currentMode(): ConnectionMode = selectedMode()
                 override fun onEditCarAddressRequested() = openCarAddressEditorOnHome()
                 override fun onOneClickDeployRequested() = startOneClickDeployCarHelper(useExternal = false)
@@ -202,6 +201,7 @@ class MainActivity : AppCompatActivity() {
                     navigateToTool?.invoke(Tool.OVERLAY)
                 }
                 override fun onHelperPortChanged(portText: String) {
+                    updateChannel()
                     if (rbCarHelper.isChecked) {
                         val parsed = portText.toIntOrNull()?.takeIf { it in 1..65535 }
                         if (parsed != null) {
@@ -336,9 +336,14 @@ class MainActivity : AppCompatActivity() {
         observeViewModelState()
     }
 
-    private fun currentHelperPort(): Int =
-        carHelperController.etHelperPort.text.toString().trim().toIntOrNull()
-            ?.takeIf { it in 1..65535 } ?: CarHelperStore.DEFAULT_PORT
+    private val helperPortReader = HelperPort { carHelperController.etHelperPort.text.toString() }
+    private fun currentHelperPort() = helperPortReader.currentHelperPort()
+
+    private fun validHelperPort(): Boolean {
+        if (currentHelperPort() != 0) return true
+        carHelperController.etHelperPort.error = "请输入 1–65535 的端口"
+        return false
+    }
 
     private fun selectedMode(): ConnectionMode = when {
         rbCarHelper.isChecked -> ConnectionMode.CAR_HELPER
@@ -591,7 +596,7 @@ class MainActivity : AppCompatActivity() {
             ConnectionMode.ADB -> "无线 ADB"
             ConnectionMode.TELNET_HTTP -> "Telnet"
         }
-        val effectivePort = port ?: defaultPortFor(mode)
+        val effectivePort = if (mode == ConnectionMode.CAR_HELPER) currentHelperPort() else port ?: defaultPortFor(mode)
 
         findViewById<TextView>(R.id.overlayChannel).text = when (mode) {
             ConnectionMode.CAR_HELPER ->
@@ -865,10 +870,18 @@ class MainActivity : AppCompatActivity() {
         scrollLog.fullScroll(View.FOCUS_DOWN)
     }
 
+    private fun scanPort(): Int? {
+        val mode = selectedMode()
+        val port = if (mode == ConnectionMode.CAR_HELPER) currentHelperPort()
+            else etCarPort.text.toString().trim().toIntOrNull() ?: defaultPortFor(mode)
+        if (port in 1..65535) return port
+        viewModel.coordinator.appendLog("[错误] 车机端口无效。")
+        return null
+    }
+
     private fun startScanHotspot() {
         if (viewModel.coordinator.isTaskRunning()) return
-        val port = etCarPort.text.toString().trim().toIntOrNull()
-            ?: defaultPortFor(selectedMode())
+        val port = scanPort() ?: return
         val savedLocalAdbPort = getSharedPreferences("flyme_installer_prefs", Context.MODE_PRIVATE)
             .getInt("local_adb_conn_port", -1)
             .takeIf { it in 1..65535 }
@@ -1083,8 +1096,7 @@ class MainActivity : AppCompatActivity() {
                     apply()
                 }
 
-                val targetPort = etCarPort.text.toString().trim().toIntOrNull()
-                    ?: defaultPortFor(selectedMode())
+                val targetPort = scanPort() ?: return@setPositiveButton
 
                 if (pairPort != null && pairCode.isNotEmpty()) {
                     viewModel.startPairLocalAdb(pairPort, pairCode, targetPort, connPort)
@@ -1166,7 +1178,7 @@ class MainActivity : AppCompatActivity() {
             tvGrantAllSummary.text = "开启后将按 APK 清单自动授予悬浮窗、文件访问、电池白名单、无障碍等权限"
             tvGrantAllSummary.setTextColor(Color.parseColor("#215BD7"))
         } else if (profile == null) {
-            tvGrantAllSummary.text = "正在解析 APK 权限声明..."
+            tvGrantAllSummary.text = "清单校验失败，本次仅执行基础安装"
             tvGrantAllSummary.setTextColor(Color.parseColor("#215BD7"))
         } else {
             tvGrantAllSummary.text = profile.formatGrantAllSummary()
@@ -1175,6 +1187,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startOneClickDeployCarHelper(useExternal: Boolean) {
+        if (!validHelperPort()) return
         if (viewModel.coordinator.isTaskRunning()) return
         val carIp = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
         if (carIp.isEmpty()) {
@@ -1211,6 +1224,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startLaunchCarHelper() {
+        if (!validHelperPort()) return
         if (viewModel.coordinator.isTaskRunning()) return
         val carIp = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
         if (carIp.isEmpty()) {
@@ -1227,6 +1241,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startPairCarHelper(code: String) {
+        if (!validHelperPort()) return
         if (viewModel.coordinator.isTaskRunning()) return
         val carIp = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
         val pluginPort = currentHelperPort()
@@ -1239,6 +1254,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startQueryCarHelperStatus() {
+        if (!validHelperPort()) return
         if (viewModel.coordinator.isTaskRunning()) return
         val carIp = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
         if (carIp.isEmpty()) {
@@ -1250,6 +1266,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startEnsureCarHelperAdbShell() {
+        if (!validHelperPort()) return
         if (viewModel.coordinator.isTaskRunning()) return
         val carIp = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
         if (carIp.isEmpty()) {
@@ -1299,7 +1316,7 @@ class MainActivity : AppCompatActivity() {
         val httpPort = etHttpPort.text.toString().trim().toIntOrNull() ?: 8088
         val userId = etUserId.text.toString().trim()
         val state = viewModel.uiState.value
-        val uri = state.selectedApkUri
+        val snapshot = state.snapshot
 
         if (carIp.isEmpty()) {
             viewModel.coordinator.appendLog("[错误] 请先选择或填写车机地址。")
@@ -1309,12 +1326,12 @@ class MainActivity : AppCompatActivity() {
             viewModel.coordinator.appendLog("[错误] 车机端口无效。")
             return
         }
-        if (uri == null) {
+        if (snapshot == null) {
             viewModel.coordinator.appendLog("[错误] 请先选择本地 APK 安装包。")
             return
         }
-        if (userId.isNotEmpty() && !userId.all { it.isDigit() }) {
-            viewModel.coordinator.appendLog("[错误] 安装用户必须为纯数字（如 0），或者留空。")
+        if (userId.isNotEmpty() && userId != "0") {
+            viewModel.coordinator.appendLog("[错误] 仅允许安装至用户 0。")
             return
         }
         if (mode == ConnectionMode.TELNET_HTTP && (httpPort !in 1024..65535)) {
@@ -1342,7 +1359,9 @@ class MainActivity : AppCompatActivity() {
             carPort = carPort,
             phoneIp = finalPhoneIp,
             httpPort = httpPort,
-            apkUri = uri,
+            apkUri = null,
+            apkFile = snapshot.file,
+            snapshotSha = snapshot.sha256,
             apkName = state.selectedApkName,
             apkSize = state.selectedApkSize,
             userId = userId,
@@ -1350,8 +1369,8 @@ class MainActivity : AppCompatActivity() {
             preferredIface = state.selectedTargetIface,
             phoneIpManuallyEdited = phoneIpManuallyEdited,
             helperToken = matchedToken,
-            grantAllPermissions = swGrantAllPermissions.isChecked,
-            apkPermissionProfile = state.selectedApkPermissionProfile,
+            grantAllPermissions = swGrantAllPermissions.isChecked && snapshot.profile != null,
+            apkPermissionProfile = snapshot.profile,
             helperPairing = state.carHelperPairing
         )
         viewModel.startInstall(config)

@@ -1,5 +1,6 @@
 package com.flymeauto.carhelper.adb
 
+import com.flymeauto.shared.GrantSafety
 import android.content.Context
 import android.os.Build
 import android.util.Log
@@ -56,7 +57,8 @@ data class PrivilegedOpResult(
     val dispatched: Boolean = true,
     val uncertain: Boolean = false,
     val installErrorCode: String? = null,
-    val tmpCleanedUp: Boolean = true
+    val tmpCleanedUp: Boolean = true,
+    val mayStillBeRunning: Boolean = uncertain
 )
 
 data class OverlaySetOutcome(
@@ -697,6 +699,7 @@ class LocalTlsAdbShellEngine(
     private fun discardActiveTransport() {
         val current = activeTransport
         activeTransport = null
+        updateStatus { it.copy(adbConnected = false, adbShellUid = null) }
         if (current != null) {
             try {
                 current.disconnect()
@@ -873,7 +876,7 @@ class LocalTlsAdbShellEngine(
             val grantRes = runAdbShellIfConnected("pm grant --user 0 $packageName $permission")
             if (grantRes != null) {
                 val dumpRes = runAdbShellIfConnected("dumpsys package $packageName")
-                val granted = dumpRes != null && dumpRes.output.contains("$permission: granted=true")
+                val granted = dumpRes != null && dumpRes.exitCode == 0 && GrantSafety.granted(dumpRes.output, permission)
                 val ok = grantRes.exitCode == 0 && granted
                 return PermissionGrantOutcome(
                     ok = ok,
@@ -910,7 +913,8 @@ class LocalTlsAdbShellEngine(
         var adbReadyForInstall = false
         synchronized(this) {
             val t = activeTransport
-            if (t != null && t.isConnected()) {
+            if (t != null && !t.isConnected()) discardActiveTransport()
+            if (t != null && t === activeTransport) {
                 if (needsCopy) {
                     val copyRes = runAdbShellIfConnected(
                         "cp \"$managedApkPath\" \"$tmpTarget\" && chmod 0644 \"$tmpTarget\"",
@@ -935,7 +939,7 @@ class LocalTlsAdbShellEngine(
                 val t = activeTransport
                 if (t == null || !t.isConnected()) {
                     discardActiveTransport()
-                    null to IOException("派发前本机 ADB 连接已断开")
+                    return installViaRoot(managedApkPath)
                 } else {
                     try {
                         t.shell(installCmd, LocalAdbTransport.DEFAULT_INSTALL_TIMEOUT_MS) to null
@@ -1028,6 +1032,10 @@ class LocalTlsAdbShellEngine(
             }
         }
 
+        return installViaRoot(managedApkPath)
+    }
+
+    private fun installViaRoot(managedApkPath: String): PrivilegedOpResult {
         // 仅 NOT_DISPATCHED 允许安全降级走受控 RootService 执行 pm install
         logInfo("[本机ADB] 本机 ADB TLS 不可用（NOT_DISPATCHED），降级走受控 RootService 执行 pm install")
         val rootRes = rootBridge.installApk(managedApkPath)
@@ -1035,15 +1043,21 @@ class LocalTlsAdbShellEngine(
         val hasSuccess = SUCCESS_REGEX.containsMatchIn(rootRes.output)
         val errorCode = InstallErrorTranslator.extractErrorCode(rootRes.output)
         val ok = rootRes.ok && rootRes.exitCode == 0 && hasSuccess && !hasFailure
-        val tmpCleaned = rootRes.data["tmpCleanedUp"]?.toBooleanStrictOrNull() ?: true
+        val uncertain = RootServiceProtocol.installUncertain(rootRes)
+        val tmpCleaned = rootRes.data["tmpCleanedUp"]?.toBooleanStrictOrNull() ?: false
         return PrivilegedOpResult(
             ok = ok,
             via = "root_service_fallback",
             exitCode = rootRes.exitCode,
             output = rootRes.output,
-            error = if (ok) null else (rootRes.error ?: InstallErrorTranslator.explain(errorCode, rootRes.output, rootRes.exitCode)),
-            dispatched = true,
-            uncertain = false,
+            error = when {
+                ok -> null
+                uncertain -> "RootService 安装已派发，结果未确认，请在车机核实，勿重复安装"
+                else -> rootRes.error ?: InstallErrorTranslator.explain(errorCode, rootRes.output, rootRes.exitCode)
+            },
+            dispatched = rootRes.data["dispatched"] != "false",
+            uncertain = uncertain,
+            mayStillBeRunning = uncertain && rootRes.data["finished"] != "true",
             installErrorCode = if (ok) null else errorCode,
             tmpCleanedUp = tmpCleaned
         )
@@ -1054,7 +1068,7 @@ class LocalTlsAdbShellEngine(
             val adb = runAdbShellIfConnected("am get-current-user")
             if (adb != null && adb.exitCode == 0) return adb.output.trim()
             val root = rootBridge.getDeviceInfo()
-            return root.data["currentUser"]?.takeIf { it.isNotBlank() }
+            return root.data["currentUser"]?.takeIf { root.ok && it.isNotBlank() }
         }
 
         override fun dumpPackage(packageName: String): String? {
@@ -1122,8 +1136,10 @@ class LocalTlsAdbShellEngine(
 
         override fun getSecureSetting(key: String): String? {
             if (!RootServiceProtocol.isValidSecureSettingKey(key)) return null
-            val adb = runAdbShellIfConnected("settings get secure $key")
-            if (adb != null && adb.exitCode == 0) return adb.output.trim()
+            if (activeTransport != null) {
+                val adb = runAdbShellIfConnected("settings --user 0 get secure $key") ?: return null
+                return adb.output.trim().takeIf { adb.exitCode == 0 }
+            }
             val root = rootBridge.getSecureSetting(key)
             return if (root.ok) root.output.trim() else null
         }
@@ -1134,8 +1150,9 @@ class LocalTlsAdbShellEngine(
             ) {
                 return false
             }
-            val adb = runAdbShellIfConnected("settings put secure $key \"$value\"")
-            if (adb != null && adb.exitCode == 0) return true
+            if (activeTransport != null) {
+                return runAdbShellIfConnected("settings --user 0 put secure $key '$value'")?.exitCode == 0
+            }
             return rootBridge.putSecureSetting(key, value).ok
         }
     }

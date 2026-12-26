@@ -18,8 +18,10 @@ val hasReleaseSigning = !releaseStoreFilePath.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank()
 
 android {
+    sourceSets.getByName("main").java.srcDir(rootProject.file("shared/src/main/kotlin"))
     namespace = "com.flymeauto.carhelper"
     compileSdk = 34
+    buildFeatures { buildConfig = true }
 
     defaultConfig {
         applicationId = "com.flymeauto.carhelper"

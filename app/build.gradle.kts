@@ -140,6 +140,7 @@ val carHelperVersionName = carHelperAndroid.defaultConfig.versionName ?: "1.1.0"
 val carHelperVersionCode = carHelperAndroid.defaultConfig.versionCode ?: 4
 
 android {
+    sourceSets.getByName("main").java.srcDir(rootProject.file("shared/src/main/kotlin"))
     namespace = "com.flymeauto.apkinstaller"
     compileSdk = 34
 

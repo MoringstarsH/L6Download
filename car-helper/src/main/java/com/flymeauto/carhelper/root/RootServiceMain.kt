@@ -1,5 +1,6 @@
 package com.flymeauto.carhelper.root
 
+import com.flymeauto.shared.GrantSafety
 import android.net.LocalServerSocket
 import android.net.LocalSocket
 import com.flymeauto.carhelper.adb.AdbKeysUpdater
@@ -14,11 +15,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * 由 /system/bin/app_process 以 uid=0 运行的车机本机受控 Root 守护进程。
  * - 监听抽象 Unix 域套接字 LocalServerSocket("l6helper_rootsvc")；
- * - 每次连接通过 LocalSocket.getPeerCredentials() 严格校验 peerUid == 0 或同 appId；
+ * - 每次连接通过 LocalSocket.getPeerCredentials() 严格校验 peerUid == 0 或用户 0 下同 UID；
  * - 仅响应明确白名单动作（不改 SELinux、不暴露任意远程 Shell）。
  */
 object RootServiceMain {
 
+    private val installLock = Any()
     private val running = AtomicBoolean(true)
 
     @JvmStatic
@@ -75,7 +77,11 @@ object RootServiceMain {
             val writer = BufferedWriter(OutputStreamWriter(client.outputStream, Charsets.UTF_8))
             val line = reader.readLine() ?: return
             val (action, params) = RootServiceProtocol.decodeRequest(line)
-            val response = dispatchAction(action, params, serverSocket)
+            val response = if (action == RootServiceProtocol.ACTION_INSTALL_APK ||
+                action == RootServiceProtocol.ACTION_SHUTDOWN) {
+                client.soTimeout = RootServiceProtocol.INSTALL_TIMEOUT_MS
+                synchronized(installLock) { dispatchAction(action, params, serverSocket) }
+            } else dispatchAction(action, params, serverSocket)
             writer.write(RootServiceProtocol.encodeResponse(response))
             writer.newLine()
             writer.flush()
@@ -116,19 +122,20 @@ object RootServiceMain {
                     data = mapOf(
                         "uid" to uid,
                         "selinux" to seRes.output.trim(),
-                        "protocolVersion" to RootServiceProtocol.PROTOCOL_VERSION.toString()
+                        "protocolVersion" to RootServiceProtocol.PROTOCOL_VERSION.toString(),
+                        "buildVersion" to RootServiceProtocol.buildVersion
                     )
                 )
             }
 
             RootServiceProtocol.ACTION_ENABLE_WIRELESS_ADB -> {
                 val logs = mutableListOf<String>()
-                val curAdb = runExec(listOf("/system/bin/settings", "get", "global", "adb_enabled")).output.trim()
+                val curAdb = runExec(listOf("/system/bin/settings", "--user", "0", "get", "global", "adb_enabled")).output.trim()
                 if (curAdb != "1") {
-                    val r1 = runExec(listOf("/system/bin/settings", "put", "global", "adb_enabled", "1"))
+                    val r1 = runExec(listOf("/system/bin/settings", "--user", "0", "put", "global", "adb_enabled", "1"))
                     logs.add("adb_enabled=1 (rc=${r1.exitCode})")
                 }
-                val r2 = runExec(listOf("/system/bin/settings", "put", "global", "adb_wifi_enabled", "1"))
+                val r2 = runExec(listOf("/system/bin/settings", "--user", "0", "put", "global", "adb_wifi_enabled", "1"))
                 logs.add("adb_wifi_enabled=1 (rc=${r2.exitCode})")
                 val r3 = runExec(listOf("/system/bin/setprop", "persist.adb.tls_server.enable", "1"))
                 logs.add("persist.adb.tls_server.enable=1 (rc=${r3.exitCode})")
@@ -191,8 +198,8 @@ object RootServiceMain {
             }
 
             RootServiceProtocol.ACTION_GET_DEVICE_INFO -> {
-                val androidId = runExec(listOf("/system/bin/settings", "get", "secure", "android_id")).output.trim()
-                val currentUser = runExec(listOf("/system/bin/am", "get-current-user")).output.trim()
+                val androidId = runExec(listOf("/system/bin/settings", "--user", "0", "get", "secure", "android_id")).output.trim()
+                val currentUser = currentUserId()
                 val model = runExec(listOf("/system/bin/getprop", "ro.product.model")).output.trim()
                 RootServiceResponse(
                     ok = true,
@@ -239,7 +246,7 @@ object RootServiceMain {
                 if (!RootServiceProtocol.isValidPackageName(pkg) || !RootServiceProtocol.isValidOverlayMode(mode)) {
                     return RootServiceResponse(ok = false, exitCode = 2, error = "包名或模式参数无效")
                 }
-                val curUser = runExec(listOf("/system/bin/am", "get-current-user")).output.trim()
+                val curUser = currentUserId()
                 if (curUser != "0") {
                     return RootServiceResponse(ok = false, exitCode = 3, error = "当前用户为 $curUser，仅允许操作用户 0")
                 }
@@ -264,13 +271,13 @@ object RootServiceMain {
                 if (!RootServiceProtocol.isValidPackageName(pkg) || !RootServiceProtocol.isValidPermissionName(perm)) {
                     return RootServiceResponse(ok = false, exitCode = 2, error = "包名或权限名参数无效")
                 }
-                val curUser = runExec(listOf("/system/bin/am", "get-current-user")).output.trim()
+                val curUser = currentUserId()
                 if (curUser != "0") {
                     return RootServiceResponse(ok = false, exitCode = 3, error = "当前用户为 $curUser，仅允许操作用户 0")
                 }
                 val grantRes = runExec(listOf("/system/bin/pm", "grant", "--user", "0", pkg, perm))
                 val dumpRes = runExec(listOf("/system/bin/dumpsys", "package", pkg))
-                val granted = dumpRes.output.contains("$perm: granted=true")
+                val granted = dumpRes.exitCode == 0 && GrantSafety.granted(dumpRes.output, perm)
                 RootServiceResponse(
                     ok = grantRes.exitCode == 0 && granted,
                     exitCode = grantRes.exitCode,
@@ -283,11 +290,11 @@ object RootServiceMain {
             RootServiceProtocol.ACTION_INSTALL_APK -> {
                 val apkPath = params["apkPath"].orEmpty()
                 if (!RootServiceProtocol.isValidManagedApkPath(apkPath)) {
-                    return RootServiceResponse(ok = false, exitCode = 2, error = "APK 路径不在受控目录范围内")
+                    return RootServiceResponse(ok = false, data = mapOf("dispatched" to "false"), exitCode = 2, error = "APK 路径不在受控目录范围内")
                 }
                 val apkFile = File(apkPath)
                 if (!apkFile.exists() || apkFile.length() <= 0L) {
-                    return RootServiceResponse(ok = false, exitCode = 2, error = "临时 APK 文件不存在或为空")
+                    return RootServiceResponse(ok = false, data = mapOf("dispatched" to "false"), exitCode = 2, error = "临时 APK 文件不存在或为空")
                 }
                 val tmpTarget = if (apkPath.startsWith("/data/local/tmp/")) {
                     apkPath
@@ -298,9 +305,11 @@ object RootServiceMain {
                 var tmpCleaned = !needsCopy
                 try {
                     if (needsCopy) {
+                        // Remove a partial copy left by a pre-dispatch ADB disconnect.
+                        runExec(listOf("/system/bin/rm", "-f", tmpTarget))
                         val cpRes = runExec(listOf("/system/bin/cp", apkPath, tmpTarget))
                         if (cpRes.exitCode != 0) {
-                            return RootServiceResponse(ok = false, exitCode = cpRes.exitCode, error = "复制到 /data/local/tmp 失败: ${cpRes.output}")
+                            return RootServiceResponse(ok = false, data = mapOf("dispatched" to "false"), exitCode = cpRes.exitCode, error = "复制到 /data/local/tmp 失败: ${cpRes.output}")
                         }
                         runExec(listOf("/system/bin/chmod", "0644", tmpTarget))
                     }
@@ -317,7 +326,8 @@ object RootServiceMain {
                         ok = installRes.exitCode == 0 && hasSuccess && !hasFailure,
                         exitCode = installRes.exitCode,
                         output = installRes.output,
-                        data = mapOf("tmpCleanedUp" to tmpCleaned.toString())
+                        data = mapOf("tmpCleanedUp" to tmpCleaned.toString(), "dispatched" to "true",
+                            "finished" to (installRes.exitCode >= 0).toString())
                     )
                 } finally {
                     if (needsCopy && File(tmpTarget).exists()) {
@@ -336,7 +346,7 @@ object RootServiceMain {
                 ) {
                     return RootServiceResponse(ok = false, exitCode = 2, error = "appops 参数无效")
                 }
-                val curUser = runExec(listOf("/system/bin/am", "get-current-user")).output.trim()
+                val curUser = currentUserId()
                 if (curUser != "0") {
                     return RootServiceResponse(ok = false, exitCode = 3, error = "当前用户为 $curUser，仅允许操作用户 0")
                 }
@@ -392,7 +402,7 @@ object RootServiceMain {
                 if (!RootServiceProtocol.isValidSecureSettingKey(key)) {
                     return RootServiceResponse(ok = false, exitCode = 2, error = "不允许读取该设置键")
                 }
-                val res = runExec(listOf("/system/bin/settings", "get", "secure", key))
+                val res = runExec(listOf("/system/bin/settings", "--user", "0", "get", "secure", key))
                 RootServiceResponse(ok = res.exitCode == 0, exitCode = res.exitCode, output = res.output)
             }
 
@@ -404,7 +414,7 @@ object RootServiceMain {
                 ) {
                     return RootServiceResponse(ok = false, exitCode = 2, error = "不允许写入该设置键值")
                 }
-                val res = runExec(listOf("/system/bin/settings", "put", "secure", key, value))
+                val res = runExec(listOf("/system/bin/settings", "--user", "0", "put", "secure", key, value))
                 RootServiceResponse(ok = res.exitCode == 0, exitCode = res.exitCode, output = res.output)
             }
 
@@ -419,6 +429,11 @@ object RootServiceMain {
 
             else -> RootServiceResponse(ok = false, exitCode = 404, error = "不支持的操作: $action")
         }
+    }
+
+    private fun currentUserId(): String {
+        val result = runExec(listOf("/system/bin/am", "get-current-user"))
+        return if (result.exitCode == 0) result.output.trim() else ""
     }
 
     private fun readFileSafe(path: String): String {

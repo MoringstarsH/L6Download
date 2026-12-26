@@ -175,7 +175,7 @@ object CarHelperUiFormatter {
 
         val upgradeNotice = when {
             targetMismatch ->
-                "目标地址已变更，请重新输入新目标车机屏幕的 6 位配对码"
+                "可先部署插件，已部署的车机可直接输入新配对码"
             shouldOfferUpgrade(embeddedVersion, remoteVersion) ->
                 "内置插件已更新至 v$embeddedVersion，建议一键升级"
             else ->

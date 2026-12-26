@@ -471,6 +471,8 @@ class LocalTlsAdbShellEngineTest {
         assertTrue(res.uncertain)
         assertEquals("已派发 pm install 后超时绝不能回退 RootService 重复安装", 0, rootInstallCalls.get())
         assertEquals("安装超时待重连", engine.status().stage)
+        assertFalse(engine.status().adbConnected)
+        assertEquals(null, engine.status().adbShellUid)
     }
 
     @Test
@@ -513,6 +515,53 @@ class LocalTlsAdbShellEngineTest {
 
         assertTrue(engine.ensureConnected().adbConnected)
         val res = engine.installManagedApk("/data/user/0/com.flymeauto.carhelper/cache/staging/l6helper_copyfail.apk")
+        assertTrue(res.ok)
+        assertEquals("root_service_fallback", res.via)
+        assertEquals(1, rootInstallCalls.get())
+    }
+
+    @Test
+    fun s09_disconnectAfterCopy_fallsBackOnceToRootService() {
+        val rootInstallCalls = AtomicInteger(0)
+        val fakeBridge = object : RootServiceBridge by fakeRootBridge() {
+            override fun installApk(managedApkPath: String): RootServiceResponse {
+                rootInstallCalls.incrementAndGet()
+                return RootServiceResponse(ok = true, exitCode = 0, output = "Success", data = mapOf("tmpCleanedUp" to "true"))
+            }
+        }
+
+        val engine = LocalTlsAdbShellEngine(
+            rootBootstrapper = { fakeBridge.ping() },
+            rootBridge = fakeBridge,
+            pubKeyLineProvider = { "A".repeat(400) + " l6helper@adb" },
+            hasPersistentKeyProvider = { true },
+            transportFactory = {
+                object : LocalAdbTransport {
+                    private var connected = false
+                    override fun isConnected() = connected
+                    override fun connect(host: String, port: Int, timeoutMs: Long): Boolean {
+                        connected = true
+                        return true
+                    }
+                    override fun shell(command: String, timeoutMs: Long): LocalShellResult {
+                        return when {
+                            command == "id -u" -> LocalShellResult(0, "0\n")
+                            command.startsWith("cp ") -> { connected = false; LocalShellResult(0, "") }
+                            else -> LocalShellResult(0, "")
+                        }
+                    }
+                    override fun requestRoot(timeoutMs: Long) = ""
+                    override fun disconnect() { connected = false }
+                }
+            },
+            discoverTlsPort = { 41234 },
+            sleepFn = {}
+        )
+
+        assertTrue(engine.ensureConnected().adbConnected)
+        val res = engine.installManagedApk("/data/user/0/com.flymeauto.carhelper/cache/staging/l6helper_copyfail.apk")
+        assertFalse(engine.status().adbConnected)
+        assertEquals(null, engine.status().adbShellUid)
         assertTrue(res.ok)
         assertEquals("root_service_fallback", res.via)
         assertEquals(1, rootInstallCalls.get())

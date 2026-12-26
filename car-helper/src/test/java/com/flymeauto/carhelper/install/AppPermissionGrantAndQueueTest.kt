@@ -36,7 +36,7 @@ class AppPermissionGrantAndQueueTest {
         val bridge = object : PermissionCommandBridge {
             override fun getCurrentUser(): String = "0"
             override fun dumpPackage(packageName: String): String =
-                grantedPerms.joinToString("\n") { "      $it: granted=true" }
+                "User 0: installed=true\n  runtime permissions:\n" + grantedPerms.joinToString("\n") { "      $it: granted=true" }
 
             override fun grantRuntimeOrSpecialPermission(packageName: String, permission: String): Pair<Boolean, String> {
                 grantedLog.add(permission)
@@ -219,6 +219,7 @@ class AppPermissionGrantAndQueueTest {
         val activeConcurrency = AtomicInteger(0)
         val maxObservedConcurrency = AtomicInteger(0)
         val grantCalls = AtomicInteger(0)
+        val parses = AtomicInteger(0)
         val firstJobStarted = CountDownLatch(1)
         val allowFirstToFinish = CountDownLatch(1)
 
@@ -253,6 +254,7 @@ class AppPermissionGrantAndQueueTest {
                 )
             },
             manifestParser = {
+                parses.incrementAndGet()
                 ApkManifestInfo(
                     packageName = "com.demo.app",
                     versionName = "1.0",
@@ -290,6 +292,7 @@ class AppPermissionGrantAndQueueTest {
             assertNotNull(snap2.permissionReport)
             assertEquals(1, snap2.permissionReport!!.grantedCount)
             assertEquals(1, grantCalls.get())
+            assertEquals(1, parses.get())
             assertTrue(snap2.cleanedUp)
             assertFalse(f2.exists())
         }
@@ -320,6 +323,101 @@ class AppPermissionGrantAndQueueTest {
         error("Job $jobId did not reach terminal state in time")
     }
 
+    @Test fun r04_s04_s05_strictLengthsRootAndUnboundedDuplicate() {
+        val perm = "android.permission.READ_LOGS"
+        for (utf16 in listOf(false, true)) {
+            val valid = buildSyntheticAxml("com.demo", "1", 1, 30, listOf(perm, perm), emptyList(), emptyList(),
+                utf16, listOf(29, null))
+            assertEquals(0, BinaryManifestParser.parseAxmlBytes(valid)!!.requestedPermissions.single().maxSdkVersion)
+            val limited = buildSyntheticAxml("com.demo", "1", 1, 30, listOf(perm, perm), emptyList(), emptyList(),
+                utf16, listOf(27, 29))
+            assertEquals(29, BinaryManifestParser.parseAxmlBytes(limited)!!.requestedPermissions.single().maxSdkVersion)
+            val duplicateOffsets = ByteBuffer.wrap(valid.clone()).order(ByteOrder.LITTLE_ENDIAN)
+            // Point all entries to one offset. A reused record must not multiply its allocation.
+            repeat(duplicateOffsets.getInt(16)) { duplicateOffsets.putInt(36 + 4 * it, 0) }
+            assertEquals(null, BinaryManifestParser.parseAxmlBytes(duplicateOffsets.array()))
+            fun corrupt(edit: ByteBuffer.() -> Unit) {
+                val copy = ByteBuffer.wrap(valid.clone()).order(ByteOrder.LITTLE_ENDIAN)
+                copy.edit()
+                assertEquals(null, BinaryManifestParser.parseAxmlBytes(copy.array()))
+            }
+            corrupt { putInt(4, Int.MAX_VALUE) }
+            corrupt { putInt(12, Int.MAX_VALUE) }
+            corrupt { putInt(16, 200000) }
+            corrupt { putInt(36, Int.MAX_VALUE) }
+            corrupt { putInt(28, 28) }
+            corrupt { putInt(capacity() - 4, 0) }
+            corrupt { putShort(capacity() - 24, 0x102) }
+            corrupt { putInt(8 + getInt(12) + 36, 0) } // package must have no namespace
+            corrupt { putInt(8 + getInt(12) + 96 + 20, getInt(8 + getInt(12) + 20)) } // second manifest
+            corrupt {
+                val start = 8 + getInt(28)
+                if (utf16) putInt(start, -1) else put(start, 2)
+            }
+            corrupt {
+                val start = 8 + getInt(28)
+                val len = get(start).toInt()
+                put(start + 2 + len * (if (utf16) 2 else 1), 1)
+            }
+        }
+    }
+
+    @Test fun r02_stopOnDifferentInstalledObject() {
+        val component = "com.demo/.Service"
+        val info = ApkManifestInfo("com.demo", "1", 1, requestedPermissions = listOf(RequestedPermission("p")),
+            accessibilityServices = listOf(component), sha256 = "a".repeat(64))
+        val services = mapOf(component to BinaryManifestParser.PERM_BIND_ACCESSIBILITY_SERVICE)
+        fun matches(pkg: String = "com.demo", code: Long = 1, sha: String = info.sha256,
+                    permissions: Set<String> = setOf("p"), registered: Map<String, String> = services) =
+            info.matchesInstalled(pkg, code, sha, permissions, registered, 30)
+        assertTrue(matches())
+        assertFalse(matches(pkg = "com.other"))
+        assertFalse(matches(code = 2))
+        assertFalse(matches(sha = "b".repeat(64)))
+        assertFalse(matches(permissions = emptySet()))
+        assertFalse(matches(registered = emptyMap()))
+    }
+
+    @Test fun r03_s02_invalidOrLostServicesNeverEnableAccessibility() {
+        val key = "enabled_accessibility_services"
+        val entry = "com.demo/.Svc\$Inner"
+        fun attempt(old: String?, value: String = entry, write: Boolean = true): List<String> {
+            val writes = mutableListOf<String>()
+            val ok = com.flymeauto.shared.GrantSafety.append("com.demo", value, key,
+                { if (writes.isEmpty()) old else entry }, { k, _ -> writes.add(k); write })
+            assertFalse(ok)
+            return writes
+        }
+        for (old in listOf(null, "", "error", "com.old/.Svc:", "com.old//Svc")) assertTrue(attempt(old).isEmpty())
+        for (bad in listOf("com.demo/.Svc:com.bad/.Svc", "com.other/.Svc", "com.demo//Svc", "com.demo/" + "a".repeat(321)))
+            assertTrue(attempt("null", bad).isEmpty())
+        assertEquals(listOf(key), attempt("null", write = false))
+        assertEquals(listOf(key), attempt("com.old/.Svc"))
+    }
+
+    @Test fun s08_uncertainJobBlocksNextDispatch() {
+        val calls = AtomicInteger()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        InstallJobManager(installRunner = {
+            calls.incrementAndGet()
+            entered.countDown()
+            release.await(3, TimeUnit.SECONDS)
+            PrivilegedOpResult(false, "root_service_fallback", -1, "", uncertain = true)
+        }, permissionGranter = { error("unexpected") }).use { manager ->
+            fun enqueue(name: String) = (manager.enqueue(tmp.newFile(name), name, "a".repeat(64), 0, false, "test")
+                as EnqueueJobResult.Accepted).job.jobId
+            val one = enqueue("one")
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            val two = enqueue("two")
+            release.countDown()
+            assertEquals(InstallJobStatus.UNCERTAIN, awaitTerminal(manager, one).status)
+            assertEquals(InstallJobStatus.FAILED, awaitTerminal(manager, two).status)
+            assertEquals(1, calls.get())
+            assertFalse(manager.canAcceptNewJob())
+        }
+    }
+
     private fun buildSyntheticAxml(
         packageName: String,
         versionName: String,
@@ -327,7 +425,9 @@ class AppPermissionGrantAndQueueTest {
         targetSdk: Int,
         usesPermissions: List<String>,
         services: List<Pair<String, String>>,
-        receivers: List<Pair<String, String>>
+        receivers: List<Pair<String, String>>,
+        utf16: Boolean = false,
+        maxSdk: List<Int?> = emptyList()
     ): ByteArray {
         val strings = mutableListOf<String>()
         fun strIdx(s: String): Int {
@@ -348,8 +448,9 @@ class AppPermissionGrantAndQueueTest {
             )
         )
         elements.add("uses-sdk" to listOf(AttrSpec("targetSdkVersion", intVal = targetSdk)))
-        for (p in usesPermissions) {
-            elements.add("uses-permission" to listOf(AttrSpec("name", strVal = p)))
+        for ((index, p) in usesPermissions.withIndex()) {
+            elements.add("uses-permission" to listOfNotNull(AttrSpec("name", strVal = p),
+                maxSdk.getOrNull(index)?.let { AttrSpec("maxSdkVersion", intVal = it) }))
         }
         for ((svc, perm) in services) {
             elements.add("service" to listOf(AttrSpec("name", strVal = svc), AttrSpec("permission", strVal = perm)))
@@ -359,6 +460,9 @@ class AppPermissionGrantAndQueueTest {
         }
 
         // Register all strings
+        elements.add(elements.indexOfFirst { it.first in setOf("service", "receiver") }
+            .takeIf { it >= 0 } ?: elements.size, "application" to emptyList())
+        val androidNs = strIdx("http://schemas.android.com/apk/res/android")
         for ((tag, attrs) in elements) {
             strIdx(tag)
             for (a in attrs) {
@@ -372,6 +476,14 @@ class AppPermissionGrantAndQueueTest {
         val offsets = IntArray(strings.size)
         for ((idx, s) in strings.withIndex()) {
             offsets[idx] = poolData.size()
+            if (utf16) {
+                poolData.write(s.length)
+                poolData.write(0)
+                poolData.write(s.toByteArray(Charsets.UTF_16LE))
+                poolData.write(0)
+                poolData.write(0)
+                continue
+            }
             val utf8 = s.toByteArray(Charsets.UTF_8)
             poolData.write(s.length)
             poolData.write(utf8.size)
@@ -389,7 +501,7 @@ class AppPermissionGrantAndQueueTest {
         spBuf.putInt(spChunkSize)
         spBuf.putInt(strings.size)
         spBuf.putInt(0)
-        spBuf.putInt(1 shl 8) // UTF-8 flag
+        spBuf.putInt(if (utf16) 0 else 256) // UTF-8 flag
         spBuf.putInt(stringsStart)
         spBuf.putInt(0)
         offsets.forEach { spBuf.putInt(it) }
@@ -398,6 +510,11 @@ class AppPermissionGrantAndQueueTest {
         // Encode StartElement chunks
         val body = ByteArrayOutputStream()
         body.write(spBuf.array())
+        fun close(tag: String) {
+            body.write(ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
+                .putShort(0x103).putShort(16).putInt(24).putInt(1).putInt(-1)
+                .putInt(-1).putInt(strIdx(tag)).array())
+        }
         for ((tag, attrs) in elements) {
             val chunkSize = 36 + attrs.size * 20
             val eb = ByteBuffer.allocate(chunkSize).order(ByteOrder.LITTLE_ENDIAN)
@@ -415,7 +532,7 @@ class AppPermissionGrantAndQueueTest {
             eb.putShort(0)
             eb.putShort(0)
             for (a in attrs) {
-                eb.putInt(-1)
+                eb.putInt(if (a.name == "package") -1 else androidNs)
                 eb.putInt(strIdx(a.name))
                 if (a.strVal != null) {
                     val si = strIdx(a.strVal)
@@ -433,7 +550,10 @@ class AppPermissionGrantAndQueueTest {
                 }
             }
             body.write(eb.array())
+            if (tag != "manifest" && tag != "application") close(tag)
         }
+        close("application")
+        close("manifest")
 
         val payload = body.toByteArray()
         val totalSize = 8 + payload.size

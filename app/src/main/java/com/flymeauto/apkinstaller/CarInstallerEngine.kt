@@ -53,6 +53,7 @@ data class InstallConfig(
     val phoneIpManuallyEdited: Boolean = false,
     val helperToken: String? = null,
     val apkFile: File? = null,
+    val snapshotSha: String? = null,
     val grantAllPermissions: Boolean = false,
     val apkPermissionProfile: ApkPermissionProfile? = null,
     val helperPairing: CarHelperPairing? = null,
@@ -203,6 +204,8 @@ class CarInstallerEngine internal constructor(
     )
 
     fun execute(config: InstallConfig): InstallExecutionResult {
+        if (config.userId.trim().ifBlank { "0" } != "0" || config.carPort !in 1..65535)
+            return InstallExecutionResult(InstallOutcome.FAILED, InstallStage.CONNECT, "仅允许用户 0 和有效端口", null, false)
         val cleanCarHost = LocalApkHttpServer.normalizeHost(config.carIp)
         if (cleanCarHost.isBlank()) {
             return InstallExecutionResult(
@@ -279,6 +282,7 @@ class CarInstallerEngine internal constructor(
                 token = token,
                 apkName = config.apkName,
                 openStream = { openApkStream(config) },
+                expectedSha256 = config.snapshotSha,
                 grantAllPermissions = config.grantAllPermissions,
                 isCancelled = isCancelled,
                 log = log,
@@ -675,6 +679,15 @@ class CarInstallerEngine internal constructor(
      * 严格完整性校验 + Flyme Auto 防拦截安装 + 独立清理结果回报。
      * 注意：文件传输完整仅说明字节/摘要一致，不代表 APK 自身签名或兼容性一定可安装。
      */
+    private fun installedMatches(pkg: String, sha: String, shell: (String) -> ShellResult): Boolean {
+        if (!Regex("""[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+""").matches(pkg)) return false
+        val result = shell("pm path --user 0 $pkg")
+        val path = result.output.trim().removePrefix("package:")
+        if (result.exitCode != 0 || !Regex("""/data/app/[a-zA-Z0-9._~=/+-]+/base\.apk""").matches(path)) return false
+        val hash = shell("sha256sum '$path'")
+        return hash.exitCode == 0 && hash.output.trim().substringBefore(' ') == sha
+    }
+
     internal fun verifyAndInstallOnCar(
         config: InstallConfig,
         remoteApkPath: String,
@@ -686,7 +699,7 @@ class CarInstallerEngine internal constructor(
         checkNotCancelled()
 
         // 1. 源流与本地传输计数校验（不再依赖 100KB 固定下限）
-        if (!eofReached || transferredBytes <= 0L) {
+        if (!eofReached || transferredBytes <= 0L || (config.snapshotSha != null && config.snapshotSha != localSha256)) {
             val msg = "传输校验失败：本地文件流未完整读取或为空（transferredBytes=$transferredBytes, eof=$eofReached）"
             log("[校验] ❌ $msg，已中止安装")
             val cleanupOk = attemptSafeCleanup(config, remoteApkPath, runShell, reason = "本地流不完整")
@@ -813,7 +826,9 @@ class CarInstallerEngine internal constructor(
 
         // 4. 执行 Flyme Auto 绕过关键字拦截安装（统一带 -g 授予基础运行时权限）
         checkNotCancelled()
-        val effectiveUser = config.userId.trim().ifBlank { "0" }
+        val effectiveUser = "0"
+        if (config.userId.trim().ifBlank { "0" } != effectiveUser)
+            return InstallExecutionResult(InstallOutcome.FAILED, InstallStage.VERIFY, "仅允许用户 0", remoteApkPath, false)
         val bypassCmd = "a=in; b=stall; /system/bin/pm \${a}\${b} --user $effectiveUser -r -t -g \"$remoteApkPath\" 2>&1"
 
         log("[安装] 执行 Flyme Auto 绕过命令:")
@@ -869,7 +884,8 @@ class CarInstallerEngine internal constructor(
         var permissionReport: PermissionGrantReportSummary? = null
         if (verdict == InstallOutcome.SUCCESS && config.grantAllPermissions) {
             val profile = config.apkPermissionProfile
-            if (profile != null) {
+            if (profile != null && config.snapshotSha != null &&
+                installedMatches(profile.packageName, config.snapshotSha, runShell)) {
                 log("[权限] 开始按 APK 清单 (${profile.packageName}) 逐项授予声明权限并回读校验 ...")
                 config.onProgressStatus?.invoke("正在赋予应用权限并回读...")
                 permissionReport = RemotePermissionGrantRunner.grantAllDeclared(
@@ -882,7 +898,7 @@ class CarInstallerEngine internal constructor(
                     log("  - [${item.category}] ${item.name}: ${item.status} (${item.detail})")
                 }
             } else {
-                log("[权限] ⚠️ 未获取到 APK 清单解析信息，跳过高级权限自动授予（基础运行时权限已通过 -g 授予）。")
+                log("[权限] ⚠️ 清单缺失或系统安装包摘要核对失败，跳过高级权限自动授予（基础运行时权限已通过 -g 授予）。")
             }
         }
 

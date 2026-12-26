@@ -80,6 +80,7 @@ class CarHelperDeployer(
                     phoneIp = request.phoneIp,
                     httpPort = request.httpPort,
                     apkUri = request.externalApkUri,
+                    snapshotSha = meta.snapshotSha,
                     apkName = meta.displayName,
                     apkSize = meta.sizeBytes,
                     userId = "0",

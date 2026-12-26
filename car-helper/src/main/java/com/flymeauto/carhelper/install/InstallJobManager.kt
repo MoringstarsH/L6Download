@@ -92,6 +92,7 @@ class InstallJobManager(
     private val log: (String) -> Unit = {}
 ) : Closeable {
 
+    @Volatile private var unresolvedInstall = false
     private val lock = Any()
     private val jobs = LinkedHashMap<String, InstallJobSnapshot>()
     private val pendingOrder = ArrayDeque<String>()
@@ -102,7 +103,7 @@ class InstallJobManager(
 
     fun pendingCount(): Int = synchronized(lock) { pendingOrder.size }
 
-    fun canAcceptNewJob(): Boolean = synchronized(lock) { pendingOrder.size < maxPendingJobs }
+    fun canAcceptNewJob(): Boolean = synchronized(lock) { !unresolvedInstall && pendingOrder.size < maxPendingJobs }
 
     fun enqueue(
         stagedFile: File,
@@ -112,7 +113,7 @@ class InstallJobManager(
         grantAllPermissions: Boolean,
         callerName: String
     ): EnqueueJobResult {
-        val preParsedManifest = try {
+        val preParsedManifest = if (!grantAllPermissions) null else try {
             manifestParser(stagedFile)
         } catch (_: Exception) {
             null
@@ -123,6 +124,7 @@ class InstallJobManager(
 
         val snapshot: InstallJobSnapshot
         synchronized(lock) {
+            if (unresolvedInstall) return EnqueueJobResult.Rejected(503, "上一安装尚未确认结束，请核实后重启助手")
             if (pendingOrder.size >= maxPendingJobs) {
                 return EnqueueJobResult.Rejected(
                     httpStatus = 429,
@@ -159,7 +161,7 @@ class InstallJobManager(
         log("[安装队列] 已入队 $jobId (来自 $callerName, 包=${pkgName.ifBlank { fileName }}, 全量赋权=$grantAllPermissions)")
         try {
             worker.execute {
-                executeJob(jobId, stagedFile, preParsedManifest, grantAllPermissions)
+                executeJob(jobId, stagedFile, preParsedManifest?.copy(sha256 = sha256), grantAllPermissions)
             }
         } catch (e: Exception) {
             val cleaned = !stagedFile.exists() || stagedFile.delete()
@@ -206,15 +208,13 @@ class InstallJobManager(
                 refreshQueuePositionsLocked()
             }
 
-            val manifest = preParsedManifest ?: try {
-                manifestParser(stagedFile)
-            } catch (_: Exception) {
-                null
-            }
+            check(!unresolvedInstall) { "上一安装尚未确认结束，已阻止派发，请核实后重启助手" }
+            val manifest = preParsedManifest
             val resolvedPkg = manifest?.packageName.orEmpty()
 
             log("[安装队列] $jobId 开始执行 pm install --user 0 -r -t -g ...")
             val installRes = installRunner(stagedFile)
+            unresolvedInstall = installRes.mayStillBeRunning
             val stagedCleaned = !stagedFile.exists() || stagedFile.delete()
             val allCleaned = stagedCleaned && installRes.tmpCleanedUp
 

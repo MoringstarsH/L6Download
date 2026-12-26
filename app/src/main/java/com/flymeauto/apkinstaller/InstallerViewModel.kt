@@ -35,6 +35,7 @@ data class InstallerUiState(
     val canCancel: Boolean = false,
     val statusText: String = "推送并安装",
     val logText: String = "",
+    val snapshot: SelectedSnapshot? = null,
     val selectedApkUri: Uri? = null,
     val selectedApkName: String = "",
     val selectedApkSize: Long = -1L,
@@ -103,25 +104,17 @@ class TaskCoordinator(
         uri: Uri?,
         name: String,
         size: Long,
-        permissionProfile: ApkPermissionProfile? = null
+        permissionProfile: ApkPermissionProfile? = null,
+        snapshot: SelectedSnapshot? = null
     ) {
         _uiState.update {
             it.copy(
+                snapshot = snapshot,
                 selectedApkUri = uri,
                 selectedApkName = name,
                 selectedApkSize = size,
                 selectedApkPermissionProfile = permissionProfile
             )
-        }
-    }
-
-    fun updateSelectedApkPermissionProfile(uri: Uri?, permissionProfile: ApkPermissionProfile?) {
-        _uiState.update { state ->
-            if (state.selectedApkUri == uri) {
-                state.copy(selectedApkPermissionProfile = permissionProfile)
-            } else {
-                state
-            }
         }
     }
 
@@ -392,16 +385,33 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
         coordinator.appendLog("[插件配对] ⚠️ $reason")
     }
 
+    private val selection = AtomicLong()
+
+    @Synchronized
     fun inspectSelectedApk(uri: Uri, name: String, size: Long) {
         val appCtx = getApplication<Application>()
-        coordinator.updateSelectedApk(uri, name, size, permissionProfile = null)
+        val id = selection.incrementAndGet()
+        uiState.value.snapshot?.file?.delete()
+        coordinator.updateSelectedApk(null, name, size)
+        coordinator.appendLog("[安装包] 正在生成私有快照…")
         inspectScope.launch {
-            val profile = ApkPermissionInspector.inspectApkUri(appCtx, uri)
-            coordinator.updateSelectedApkPermissionProfile(uri, profile)
-            if (profile != null) {
-                coordinator.appendLog(
-                    "[清单解析] ${profile.packageName} v${profile.versionName} (targetSdk=${profile.targetSdkVersion}) · ${profile.formatGrantAllSummary()}"
-                )
+            try {
+                val snapshot = SelectedSnapshot.capture(appCtx.cacheDir) {
+                    requireNotNull(appCtx.contentResolver.openInputStream(uri))
+                }
+                synchronized(this@InstallerViewModel) {
+                    if (id != selection.get()) {
+                        snapshot.file.delete()
+                        return@launch
+                    }
+                    coordinator.updateSelectedApk(Uri.fromFile(snapshot.file), name, snapshot.file.length(),
+                        snapshot.profile, snapshot)
+                    val profile = snapshot.profile
+                    coordinator.appendLog(if (profile == null) "[清单解析] 无法验证清单，已禁用高级授权"
+                        else "[清单解析] ${profile.packageName} v${profile.versionName} SHA-256=${snapshot.sha256} · ${profile.formatGrantAllSummary()}")
+                }
+            } catch (e: Exception) {
+                if (selection.get() == id) coordinator.appendLog("[安装包] 快照失败：$e")
             }
         }
     }
@@ -441,6 +451,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
             // 部署/升级成功后，如已配对同目标车机，主动刷新真实插件版本与连接状态（防旧版本状态卡死）
             if (deployResult.succeeded && !ctx.isCancelled()) {
                 val matchedPairing = carHelperStore.loadForTarget(cleanHost, helperPort)
+                if (matchedPairing == null) coordinator.setAwaitingPairingCode(true)
                 if (matchedPairing != null) {
                     ctx.registerSecret(matchedPairing.token)
                     try {
@@ -476,19 +487,28 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private var pluginSnapshot: SelectedSnapshot? = null
+
     fun inspectAndSelectPluginApk(uri: Uri, name: String, size: Long) {
         val appCtx = getApplication<Application>()
         coordinator.launchExclusive("正在校验外部插件包...", cancellable = false) { ctx ->
-            val meta = ApkMetadataInspector.inspectApkUri(appCtx, uri, name, size)
+            val selected = runCatching {
+                SelectedSnapshot.capture(appCtx.cacheDir) { requireNotNull(appCtx.contentResolver.openInputStream(uri)) }
+            }.getOrNull()
+            pluginSnapshot?.file?.delete()
+            pluginSnapshot = selected
+            val meta = selected?.let { ApkMetadataInspector.inspectSnapshot(appCtx, it, name) }
             when (val validation = ApkMetadataInspector.validateCarHelperMeta(meta)) {
                 is CarHelperApkValidation.Valid -> {
                     val m = validation.meta
                     val text = "已选择外部插件：L6Helper v${m.versionName} (${m.displayName})"
-                    coordinator.updateSelectedPluginApk(uri, m, text)
+                    coordinator.updateSelectedPluginApk(Uri.fromFile(requireNotNull(selected).file), m, text)
                     ctx.log("[插件校验] $text")
                 }
                 is CarHelperApkValidation.Invalid -> {
                     val text = "校验未通过：${validation.reason}"
+                    selected?.file?.delete()
+                    pluginSnapshot = null
                     coordinator.updateSelectedPluginApk(null, null, text)
                     ctx.log("[插件校验] $text")
                 }
@@ -830,6 +850,11 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
 
     override fun onCleared() {
         super.onCleared()
+        synchronized(this) {
+            selection.incrementAndGet()
+            uiState.value.snapshot?.file?.delete()
+        }
+        pluginSnapshot?.file?.delete()
         inspectScope.cancel()
         coordinator.shutdown()
     }

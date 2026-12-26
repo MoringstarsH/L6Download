@@ -17,9 +17,10 @@ class RootServiceClient(
 
     fun request(action: String, params: Map<String, String> = emptyMap()): RootServiceResponse {
         val socket = LocalSocket()
+        var dispatched = false
         return try {
             socket.connect(LocalSocketAddress(socketName, LocalSocketAddress.Namespace.ABSTRACT))
-            socket.soTimeout = timeoutMs
+            socket.soTimeout = RootServiceProtocol.timeout(action, timeoutMs)
             val peerUid = try {
                 socket.peerCredentials.uid
             } catch (_: Exception) {
@@ -29,21 +30,25 @@ class RootServiceClient(
                 return RootServiceResponse(
                     ok = false,
                     exitCode = -1,
+                    data = mapOf("dispatched" to "false"),
                     error = "拒绝连接非 root 进程占用的 RootService 套接字 (peerUid=$peerUid)"
                 )
             }
             val writer = BufferedWriter(OutputStreamWriter(socket.outputStream, Charsets.UTF_8))
             val reader = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8))
-            writer.write(RootServiceProtocol.encodeRequest(action, params))
+            val request = RootServiceProtocol.encodeRequest(action, params)
+            dispatched = true
+            writer.write(request)
             writer.newLine()
             writer.flush()
             val line = reader.readLine()
-                ?: return RootServiceResponse(ok = false, exitCode = -1, error = "RootService 空响应")
+                ?: throw java.io.EOFException("RootService 空响应")
             RootServiceProtocol.decodeResponse(line)
         } catch (e: Exception) {
             RootServiceResponse(
                 ok = false,
                 exitCode = -1,
+                data = mapOf("dispatched" to dispatched.toString()),
                 error = "连接 RootService 失败: ${e.message ?: e.javaClass.simpleName}"
             )
         } finally {
@@ -54,7 +59,10 @@ class RootServiceClient(
         }
     }
 
-    override fun ping(): RootServiceResponse = request(RootServiceProtocol.ACTION_PING)
+    override fun ping(): RootServiceResponse = request(RootServiceProtocol.ACTION_PING, mapOf(
+        "protocolVersion" to RootServiceProtocol.PROTOCOL_VERSION.toString(),
+        "buildVersion" to RootServiceProtocol.buildVersion
+    ))
 
     override fun enableWirelessAdb(): RootServiceResponse =
         request(RootServiceProtocol.ACTION_ENABLE_WIRELESS_ADB)
@@ -206,17 +214,37 @@ object RootServiceStarter {
         return if (tail.isNullOrBlank()) base else "$base (rootsvc.log: $tail)"
     }
 
+    @Synchronized
     fun ensureStarted(
         context: Context,
         client: RootServiceClient = RootServiceClient(),
         log: (String) -> Unit = {}
     ): RootServiceResponse {
-        val firstPing = client.ping()
-        if (firstPing.ok) {
-            log("[RootService] 已在线 (${firstPing.output})")
-            return firstPing
-        }
+        if (Process.myUid() !in 1 until RootServiceProtocol.PER_USER_RANGE)
+            return RootServiceResponse(false, -1, error = "仅允许用户 0 启动助手")
+        return ensureCompatible(client::ping, { client.request(RootServiceProtocol.ACTION_SHUTDOWN) },
+            { launchCurrent(context, client, log) })
+    }
 
+    internal fun ensureCompatible(ping: () -> RootServiceResponse, shutdown: () -> RootServiceResponse,
+                                  launch: () -> RootServiceResponse): RootServiceResponse {
+        val first = ping()
+        if (RootServiceProtocol.compatible(first)) return first
+        if (first.ok) {
+            val stopped = shutdown()
+            if (!stopped.ok && ping().ok) return stopped.copy(error = "旧 RootService 未能安全退出")
+            val deadline = System.nanoTime() + 3_000_000_000L
+            while (ping().ok) {
+                if (System.nanoTime() >= deadline) return RootServiceResponse(false, -1, error = "旧 RootService 仍在线")
+                Thread.sleep(100)
+            }
+        }
+        val result = launch()
+        return if (!result.ok || RootServiceProtocol.compatible(result)) result
+            else result.copy(ok = false, error = "RootService 版本不匹配")
+    }
+
+    private fun launchCurrent(context: Context, client: RootServiceClient, log: (String) -> Unit): RootServiceResponse {
         val appCtx = context.applicationContext
         val apkPath = appCtx.applicationInfo.sourceDir
         val appUid = Process.myUid()
@@ -268,13 +296,13 @@ object RootServiceStarter {
                 break
             }
             lastPing = client.ping()
-            if (lastPing.ok) {
+            if (RootServiceProtocol.compatible(lastPing)) {
                 log("[RootService] ✅ 自举成功，${lastPing.output}，SELinux=${lastPing.data["selinux"] ?: "未知"}")
                 return lastPing
             }
         }
         val finalError = appendLogTailToError(lastPing.error, logFile)
         log("[RootService] ❌ 自举后未能 ping 通: $finalError")
-        return lastPing.copy(error = finalError)
+        return lastPing.copy(ok = false, error = finalError)
     }
 }

@@ -2,18 +2,16 @@ package com.flymeauto.apkinstaller
 
 import android.content.Context
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import java.io.File
-import java.io.FileOutputStream
-import java.util.UUID
 
 data class ApkPackageMeta(
     val packageName: String,
     val versionName: String,
     val versionCode: Long,
     val displayName: String,
-    val sizeBytes: Long
+    val sizeBytes: Long,
+    val snapshotSha: String? = null
 )
 
 sealed class CarHelperApkValidation {
@@ -45,20 +43,10 @@ object ApkMetadataInspector {
         return CarHelperApkValidation.Valid(meta)
     }
 
-    fun inspectApkUri(context: Context, uri: Uri, displayName: String, sizeBytes: Long): ApkPackageMeta? {
-        val tempFile = File(context.cacheDir, "inspect_${UUID.randomUUID().toString().take(8)}.apk")
+    fun inspectSnapshot(context: Context, snapshot: SelectedSnapshot, displayName: String): ApkPackageMeta? {
+        val tempFile = snapshot.file
+        val profile = snapshot.profile ?: return null
         return try {
-            context.contentResolver.openInputStream(uri)?.use { inp ->
-                FileOutputStream(tempFile).use { fos ->
-                    val buf = ByteArray(32 * 1024)
-                    while (true) {
-                        val n = inp.read(buf)
-                        if (n <= 0) break
-                        fos.write(buf, 0, n)
-                    }
-                }
-            } ?: return null
-
             val pm = context.packageManager
             val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 pm.getPackageArchiveInfo(tempFile.absolutePath, PackageManager.PackageInfoFlags.of(0))
@@ -73,17 +61,17 @@ object ApkMetadataInspector {
                 @Suppress("DEPRECATION")
                 pkgInfo.versionCode.toLong()
             }
+            if (pkgInfo.packageName != profile.packageName || verCode != profile.versionCode) return null
             ApkPackageMeta(
                 packageName = pkgInfo.packageName ?: return null,
                 versionName = pkgInfo.versionName ?: "unknown",
                 versionCode = verCode,
                 displayName = displayName,
-                sizeBytes = if (sizeBytes > 0L) sizeBytes else tempFile.length()
+                sizeBytes = tempFile.length(),
+                snapshotSha = snapshot.sha256
             )
         } catch (_: Exception) {
             null
-        } finally {
-            tempFile.delete()
         }
     }
 }

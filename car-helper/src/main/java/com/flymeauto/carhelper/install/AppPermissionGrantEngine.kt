@@ -1,5 +1,6 @@
 package com.flymeauto.carhelper.install
 
+import com.flymeauto.shared.GrantSafety
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -80,13 +81,14 @@ class AppPermissionGrantEngine(
         var needsRestartHint = false
 
         val currentUser = bridge.getCurrentUser()?.trim()
-        if (currentUser != null && currentUser != "0") {
-            val msg = "当前车机用户为 $currentUser，仅允许操作用户 0"
+        if (currentUser != "0" || apiLevel <= 0) {
+            val msg = "当前车机用户为 $currentUser，SDK=$apiLevel，仅允许已知系统的用户 0"
             items.add(PermissionGrantItem(pkg, CATEGORY_RUNTIME, PermissionGrantStatus.FAILED, msg))
             return PermissionGrantReport(pkg, items, needsAppRestartHint = false, summary = msg)
         }
 
         val declaredPerms = manifest.requestedPermissions.associateBy { it.name }
+        fun effective(name: String) = declaredPerms[name]?.let { it.maxSdkVersion == 0 || apiLevel <= it.maxSdkVersion } == true
         var packageDump = bridge.dumpPackage(pkg).orEmpty()
 
         // 1. 运行时危险权限（RUNTIME）
@@ -207,7 +209,7 @@ class AppPermissionGrantEngine(
 
         // 3. 需 ADB 的受控特殊 development 权限（SPECIAL_ADB，严格白名单 + 仅 <uses-permission>）
         for (perm in SPECIAL_ADB_WHITELIST) {
-            if (perm !in declaredPerms) continue
+            if (!effective(perm)) continue
             if (perm in FORBIDDEN_DESTRUCTIVE_PERMISSIONS) continue
 
             val (ok, detail) = bridge.grantRuntimeOrSpecialPermission(pkg, perm)
@@ -234,7 +236,7 @@ class AppPermissionGrantEngine(
         }
 
         // 4. 电池优化白名单（BATTERY_WHITELIST）
-        if (PERM_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS in declaredPerms) {
+        if (effective(PERM_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)) {
             val (ok, detail) = bridge.addAndVerifyBatteryWhitelist(pkg)
             items.add(
                 PermissionGrantItem(
@@ -248,13 +250,13 @@ class AppPermissionGrantEngine(
 
         // 5a. 无障碍服务（ACCESSIBILITY）安全追加 + 双回读
         for (component in manifest.accessibilityServices) {
-            val item = enableAccessibilityServiceSafely(component)
+            val item = appendService(pkg, component, SETTING_ENABLED_ACCESSIBILITY_SERVICES, CATEGORY_ACCESSIBILITY)
             items.add(item)
         }
 
         // 5b. 通知监听服务（NOTIFICATION_LISTENER）安全追加 + 回读
         for (component in manifest.notificationListenerServices) {
-            val item = enableNotificationListenerSafely(component)
+            val item = appendService(pkg, component, SETTING_ENABLED_NOTIFICATION_LISTENERS, CATEGORY_NOTIFICATION_LISTENER)
             items.add(item)
         }
 
@@ -318,59 +320,11 @@ class AppPermissionGrantEngine(
         )
     }
 
-    private fun enableAccessibilityServiceSafely(component: String): PermissionGrantItem {
-        val currentRaw = bridge.getSecureSetting(SETTING_ENABLED_ACCESSIBILITY_SERVICES)
-        val merged = mergeColonSeparatedServices(currentRaw, component)
-        val putServicesOk = bridge.putSecureSetting(SETTING_ENABLED_ACCESSIBILITY_SERVICES, merged)
-        val putEnabledOk = bridge.putSecureSetting(SETTING_ACCESSIBILITY_ENABLED, "1")
-        if (!putServicesOk || !putEnabledOk) {
-            return PermissionGrantItem(
-                name = component,
-                category = CATEGORY_ACCESSIBILITY,
-                status = PermissionGrantStatus.FAILED,
-                detail = "写入无障碍服务设置失败"
-            )
-        }
-        val readbackServices = bridge.getSecureSetting(SETTING_ENABLED_ACCESSIBILITY_SERVICES)
-        val readbackEnabled = bridge.getSecureSetting(SETTING_ACCESSIBILITY_ENABLED)?.trim()
-        val hasComponent = containsServiceEntry(readbackServices, component)
-        val verified = hasComponent && readbackEnabled == "1"
-        return PermissionGrantItem(
-            name = component,
-            category = CATEGORY_ACCESSIBILITY,
-            status = if (verified) PermissionGrantStatus.GRANTED else PermissionGrantStatus.FAILED,
-            detail = if (verified) {
-                "已安全追加无障碍服务并双回读确认（保留原有服务）"
-            } else {
-                "无障碍服务回读校验未通过 (enabled=$readbackEnabled, hasService=$hasComponent)"
-            }
-        )
-    }
-
-    private fun enableNotificationListenerSafely(component: String): PermissionGrantItem {
-        val currentRaw = bridge.getSecureSetting(SETTING_ENABLED_NOTIFICATION_LISTENERS)
-        val merged = mergeColonSeparatedServices(currentRaw, component)
-        val putOk = bridge.putSecureSetting(SETTING_ENABLED_NOTIFICATION_LISTENERS, merged)
-        if (!putOk) {
-            return PermissionGrantItem(
-                name = component,
-                category = CATEGORY_NOTIFICATION_LISTENER,
-                status = PermissionGrantStatus.FAILED,
-                detail = "写入通知监听服务设置失败"
-            )
-        }
-        val readback = bridge.getSecureSetting(SETTING_ENABLED_NOTIFICATION_LISTENERS)
-        val verified = containsServiceEntry(readback, component)
-        return PermissionGrantItem(
-            name = component,
-            category = CATEGORY_NOTIFICATION_LISTENER,
-            status = if (verified) PermissionGrantStatus.GRANTED else PermissionGrantStatus.FAILED,
-            detail = if (verified) {
-                "已安全追加通知监听服务并回读确认（保留原有服务）"
-            } else {
-                "通知监听服务回读校验未通过"
-            }
-        )
+    private fun appendService(pkg: String, component: String, key: String, category: String): PermissionGrantItem {
+        val ok = GrantSafety.append(pkg, component, key, bridge::getSecureSetting, bridge::putSecureSetting)
+        return PermissionGrantItem(component, category,
+            if (ok) PermissionGrantStatus.GRANTED else PermissionGrantStatus.FAILED,
+            if (ok) "服务列表已完整回读" else "服务校验、读取或写入失败，已停止")
     }
 
     private data class AppOpRule(val opName: String, val minApi: Int)
@@ -461,46 +415,7 @@ class AppPermissionGrantEngine(
         )
 
         fun isPermissionGrantedInDump(dumpOutput: String, permission: String): Boolean {
-            return dumpOutput.contains("$permission: granted=true")
-        }
-
-        fun mergeColonSeparatedServices(existingRaw: String?, componentToAdd: String): String {
-            val cleaned = existingRaw?.trim().orEmpty()
-            val list = linkedSetOf<String>()
-            if (cleaned.isNotEmpty() && !cleaned.equals("null", ignoreCase = true)) {
-                cleaned.split(':')
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
-                    .forEach { list.add(it) }
-            }
-            if (!list.any { isSameComponent(it, componentToAdd) }) {
-                list.add(componentToAdd)
-            }
-            return list.joinToString(":")
-        }
-
-        fun containsServiceEntry(raw: String?, component: String): Boolean {
-            val cleaned = raw?.trim().orEmpty()
-            if (cleaned.isEmpty() || cleaned.equals("null", ignoreCase = true)) return false
-            return cleaned.split(':')
-                .map { it.trim() }
-                .any { isSameComponent(it, component) }
-        }
-
-        private fun isSameComponent(a: String, b: String): Boolean {
-            if (a == b) return true
-            val na = expandComponentShorthand(a)
-            val nb = expandComponentShorthand(b)
-            return na != null && nb != null && na == nb
-        }
-
-        private fun expandComponentShorthand(entry: String): String? {
-            val slash = entry.indexOf('/')
-            if (slash <= 0 || slash == entry.lastIndex) return null
-            val pkg = entry.substring(0, slash)
-            val cls = entry.substring(slash + 1)
-            val fullCls = if (cls.startsWith(".")) "$pkg$cls" else cls
-            return "$pkg/$fullCls"
+            return GrantSafety.granted(dumpOutput, permission)
         }
 
         fun isBatteryWhitelisted(whitelistOutput: String, packageName: String): Boolean {

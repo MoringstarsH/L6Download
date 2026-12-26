@@ -358,12 +358,14 @@ class CarHelperClient(
         log: (String) -> Unit = {},
         onStageUpdate: (String) -> Unit = {},
         onConnectionOpened: (Closeable) -> Unit = {},
-        onConnectionClosed: (Closeable) -> Unit = {}
+        onConnectionClosed: (Closeable) -> Unit = {},
+        expectedSha256: String? = null
     ): CarHelperInstallResult {
         if (isCancelled()) throw CancellationException("任务已取消")
 
         log("[插件] 正在计算 APK 本地 SHA-256 摘要 ...")
         val (exactSize, sha256Hex) = computeSizeAndSha256(openStream, isCancelled)
+        if (expectedSha256 != null && expectedSha256 != sha256Hex) throw IOException("快照摘要不符")
         if (exactSize <= 0L) {
             throw IOException("所选 APK 文件为空或无法读取")
         }

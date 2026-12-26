@@ -102,6 +102,8 @@ class ApkPermissionAndAsyncInstallTest {
             packageName = "com.demo.cam",
             versionName = "2.6.5",
             versionCode = 374L,
+            allRequestedPermissions = listOf(RequestedApkPermission("android.permission.READ_LOGS"),
+                RequestedApkPermission("android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS")),
             runtimePermissions = listOf(
                 RequestedApkPermission("android.permission.CAMERA"),
                 RequestedApkPermission("android.permission.READ_MEDIA_VIDEO"),
@@ -172,12 +174,13 @@ class ApkPermissionAndAsyncInstallTest {
                 userId = "0",
                 cleanupAfterInstall = true,
                 grantAllPermissions = true,
+                snapshotSha = "a".repeat(64),
                 apkPermissionProfile = profile
             ),
             remoteApkPath = "/data/local/tmp/l6dl_on01.apk",
             transferredBytes = 4096L,
             eofReached = true,
-            localSha256 = null
+            localSha256 = "a".repeat(64)
         ) { cmd ->
             commandsOn.add(cmd)
             when {
@@ -186,9 +189,12 @@ class ApkPermissionAndAsyncInstallTest {
                     ShellResult(0, "$tag=4096")
                 }
                 cmd.contains("/system/bin/pm") -> ShellResult(0, "Success")
+                cmd.startsWith("pm path --user 0 ") -> ShellResult(0, "package:/data/app/com.demo.cam/base.apk")
+                cmd.startsWith("sha256sum ") -> ShellResult(0, "a".repeat(64) + "  base.apk")
+                cmd == "am get-current-user" -> ShellResult(0, "0")
                 cmd == "getprop ro.build.version.sdk" -> ShellResult(0, "30")
                 cmd.startsWith("dumpsys package ") ->
-                    ShellResult(0, grantedPerms.joinToString("\n") { "    $it: granted=true" })
+                    ShellResult(0, "User 0: installed=true\n  runtime permissions:\n" + grantedPerms.joinToString("\n") { "    $it: granted=true" })
                 cmd.startsWith("pm grant ") -> {
                     val perm = cmd.trim().split(Regex("""\s+"""))[5]
                     grantedPerms.add(perm)
@@ -201,16 +207,16 @@ class ApkPermissionAndAsyncInstallTest {
                 }
                 cmd.contains("deviceidle whitelist +") -> ShellResult(0, "Added: com.demo.cam")
                 cmd.startsWith("dumpsys deviceidle whitelist") -> ShellResult(0, "user,com.demo.cam,10123")
-                cmd == "settings get secure enabled_accessibility_services" -> ShellResult(0, accServices)
-                cmd.startsWith("settings put secure enabled_accessibility_services ") -> {
-                    accServices = cmd.substringAfter("\"").substringBeforeLast("\"")
+                cmd == "settings --user 0 get secure enabled_accessibility_services" -> ShellResult(0, accServices)
+                cmd.startsWith("settings --user 0 put secure enabled_accessibility_services ") -> {
+                    accServices = cmd.substringAfter("'").substringBeforeLast("'")
                     ShellResult(0, "")
                 }
-                cmd == "settings put secure accessibility_enabled 1" -> {
+                cmd == "settings --user 0 put secure accessibility_enabled '1'" -> {
                     accEnabled = "1"
                     ShellResult(0, "")
                 }
-                cmd == "settings get secure accessibility_enabled" -> ShellResult(0, accEnabled)
+                cmd == "settings --user 0 get secure accessibility_enabled" -> ShellResult(0, accEnabled)
                 else -> ShellResult(0, "")
             }
         }
@@ -589,6 +595,9 @@ class ApkPermissionAndAsyncInstallTest {
         receivers.forEach { (rcv, perm) ->
             elements.add("receiver" to listOf(AttrSpec("name", strVal = rcv), AttrSpec("permission", strVal = perm)))
         }
+        elements.add(elements.indexOfFirst { it.first in setOf("service", "receiver") }
+            .takeIf { it >= 0 } ?: elements.size, "application" to emptyList())
+        val androidNs = strIdx("http://schemas.android.com/apk/res/android")
         for ((tag, attrs) in elements) {
             strIdx(tag)
             for (a in attrs) {
@@ -625,6 +634,11 @@ class ApkPermissionAndAsyncInstallTest {
 
         val body = ByteArrayOutputStream()
         body.write(spBuf.array())
+        fun close(tag: String) {
+            body.write(ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
+                .putShort(0x103).putShort(16).putInt(24).putInt(1).putInt(-1)
+                .putInt(-1).putInt(strIdx(tag)).array())
+        }
         for ((tag, attrs) in elements) {
             val chunkSize = 36 + attrs.size * 20
             val eb = ByteBuffer.allocate(chunkSize).order(ByteOrder.LITTLE_ENDIAN)
@@ -642,7 +656,7 @@ class ApkPermissionAndAsyncInstallTest {
             eb.putShort(0)
             eb.putShort(0)
             for (a in attrs) {
-                eb.putInt(-1)
+                eb.putInt(if (a.name == "package") -1 else androidNs)
                 eb.putInt(strIdx(a.name))
                 if (a.strVal != null) {
                     val si = strIdx(a.strVal)
@@ -660,7 +674,10 @@ class ApkPermissionAndAsyncInstallTest {
                 }
             }
             body.write(eb.array())
+            if (tag != "manifest" && tag != "application") close(tag)
         }
+        close("application")
+        close("manifest")
         val payload = body.toByteArray()
         val totalSize = 8 + payload.size
         val out = ByteBuffer.allocate(totalSize).order(ByteOrder.LITTLE_ENDIAN)

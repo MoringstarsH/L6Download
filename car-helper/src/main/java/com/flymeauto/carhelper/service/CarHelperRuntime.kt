@@ -356,6 +356,30 @@ class CarHelperRuntime private constructor(
 
     override fun grantAllDeclaredPermissions(manifest: ApkManifestInfo): PermissionGrantReport {
         val pm = appContext.packageManager
+        val pkg = manifest.packageName
+        val matches = runCatching {
+            check(android.os.Process.myUid() / 100000 == 0)
+            val info = pm.getPackageInfo(pkg, PackageManager.GET_PERMISSIONS or PackageManager.GET_SERVICES or
+                PackageManager.MATCH_DISABLED_COMPONENTS)
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            File(requireNotNull(info.applicationInfo).sourceDir).inputStream().use { input ->
+                val buf = ByteArray(65536)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    digest.update(buf, 0, n)
+                }
+            }
+            val installedSha = digest.digest().joinToString("") { "%02x".format(it) }
+            val requests = info.requestedPermissions.orEmpty().toSet()
+            val services = info.services.orEmpty().associate { it.packageName + "/" + it.name to it.permission }
+            manifest.matchesInstalled(info.packageName, info.longVersionCode, installedSha, requests, services, Build.VERSION.SDK_INT)
+        }.getOrDefault(false)
+        if (!matches) {
+            val msg = "系统安装包、摘要、版本、权限或服务不匹配，已停止高级授权"
+            return PermissionGrantReport(pkg, listOf(com.flymeauto.carhelper.install.PermissionGrantItem(
+                pkg, "VERIFY", com.flymeauto.carhelper.install.PermissionGrantStatus.FAILED, msg)), false, msg)
+        }
         val engine = AppPermissionGrantEngine(
             bridge = adbEngine.asPermissionCommandBridge(),
             apiLevel = Build.VERSION.SDK_INT,

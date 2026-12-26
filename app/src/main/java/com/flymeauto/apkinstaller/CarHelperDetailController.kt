@@ -13,22 +13,21 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.widget.doAfterTextChanged
 
-interface CarHelperDetailHost {
-    fun currentCarHost(): String
-    fun currentHelperPort(): Int = CarHelperStore.DEFAULT_PORT
-    fun currentMode(): ConnectionMode
-    fun onEditCarAddressRequested()
-    fun onOneClickDeployRequested()
-    fun onDeployExternalPluginRequested()
-    fun onPickExternalPluginRequested()
-    fun onLaunchCarHelperRequested()
-    fun onPairCarHelperRequested(code: String)
-    fun onUnpairCarHelperRequested()
-    fun onRefreshStatusRequested()
-    fun onEnsureAdbRequested()
-    fun onDefaultChannelToggled(useCarHelper: Boolean)
-    fun onOpenOverlayRequested()
-    fun onHelperPortChanged(portText: String)
+abstract class CarHelperDetailHost(source: HelperPortSource) : HelperPortSource by source {
+    abstract fun currentCarHost(): String
+    abstract fun currentMode(): ConnectionMode
+    abstract fun onEditCarAddressRequested()
+    abstract fun onOneClickDeployRequested()
+    abstract fun onDeployExternalPluginRequested()
+    abstract fun onPickExternalPluginRequested()
+    abstract fun onLaunchCarHelperRequested()
+    abstract fun onPairCarHelperRequested(code: String)
+    abstract fun onUnpairCarHelperRequested()
+    abstract fun onRefreshStatusRequested()
+    abstract fun onEnsureAdbRequested()
+    abstract fun onDefaultChannelToggled(useCarHelper: Boolean)
+    abstract fun onOpenOverlayRequested()
+    abstract fun onHelperPortChanged(portText: String)
 }
 
 /**
@@ -144,7 +143,7 @@ class CarHelperDetailController(
             setAdvancedExpanded(!advancedExpanded)
         }
         etHelperPort.doAfterTextChanged { text ->
-            val portStr = text?.toString()?.trim().orEmpty().ifBlank { CarHelperStore.DEFAULT_PORT.toString() }
+            val portStr = text?.toString()?.trim().orEmpty()
             tvHelperAdvancedSummary.text = "端口 $portStr · 导入外部插件包"
             host.onHelperPortChanged(portStr)
         }
@@ -167,8 +166,8 @@ class CarHelperDetailController(
         val status = state.carHelperStatus
         val embeddedVer = state.embeddedCarHelperMeta?.versionName
         val running = state.isRunning
-        val hasCarHost = carHost.isNotBlank()
-        val targetMismatch = pairing != null && hasCarHost && !pairing.matchesTarget(carHost, helperPort)
+        val hasCarHost = carHost.isNotBlank() && helperPort in 1..65535
+        val targetMismatch = pairing != null && (!hasCarHost || !pairing.matchesTarget(carHost, helperPort))
         val effectivePaired = pairing != null && !targetMismatch
 
         // 1. 「更多能力」主入口卡片同步
@@ -230,9 +229,9 @@ class CarHelperDetailController(
             tvHelperDeployProgress.visibility = View.GONE
         }
 
-        // 4. 核心操作卡三态切换（401 失效或目标地址变更时均直接显示 6 位配对码输入态）
+        // 4. 核心操作卡三态切换（目标变更允许先部署，也可手动进入配对）
         val showConnected = effectivePaired
-        val showPair = !showConnected && (state.awaitingPairingCode || targetMismatch)
+        val showPair = HelperPort.showPair(showConnected, state.awaitingPairingCode)
         val showDeploy = !showConnected && !showPair
 
         helperStepDeploy.visibility = if (showDeploy) View.VISIBLE else View.GONE

@@ -9,19 +9,47 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 
 class RootServiceAuthAndProtocolTest {
+    @Test fun s08_timeoutAndMissingVerdict() {
+        assertTrue(RootServiceProtocol.timeout("install_apk", 30000) > 900000)
+        assertEquals(30000, RootServiceProtocol.timeout("ping", 30000))
+        assertTrue(RootServiceProtocol.installUncertain(RootServiceResponse(false, -1, error = "EOF")))
+        assertTrue(RootServiceProtocol.installUncertain(RootServiceResponse(true)))
+        assertFalse(RootServiceProtocol.installUncertain(RootServiceResponse(true, output = "Success")))
+        assertFalse(RootServiceProtocol.installUncertain(RootServiceResponse(false, 1, "Failure [X]")))
+    }
+
+    @Test fun s18_legacyOrStaleBuildRequiresReplacement() {
+        val ping = RootServiceResponse(true, data = mapOf("protocolVersion" to RootServiceProtocol.PROTOCOL_VERSION.toString(),
+            "buildVersion" to RootServiceProtocol.buildVersion))
+        assertTrue(RootServiceProtocol.compatible(ping))
+        var online = true
+        val events = mutableListOf<String>()
+        val restarted = RootServiceStarter.ensureCompatible({ RootServiceResponse(online) }, {
+            events.add("shutdown")
+            online = false
+            RootServiceResponse(true)
+        }, { events.add("launch"); ping })
+        assertEquals(ping, restarted)
+        assertEquals(listOf("shutdown", "launch"), events)
+        assertEquals(ping, RootServiceStarter.ensureCompatible({ ping }, { error("unexpected") }, { error("unexpected") }))
+        assertFalse(RootServiceProtocol.compatible(RootServiceResponse(true)))
+        assertFalse(RootServiceProtocol.compatible(ping.copy(data = ping.data + ("buildVersion" to "old"))))
+        assertFalse(RootServiceProtocol.compatible(ping.copy(data = ping.data + ("protocolVersion" to "1"))))
+    }
+
 
     @get:Rule
     val tmp = TemporaryFolder()
 
     @Test
-    fun peerUidValidationAllowsRootAndSameAppIdOnly() {
+    fun peerUidValidationAllowsRootAndExactUserZeroUidOnly() {
         val appUidUser0 = 10123
         val appUidUser10 = 1010123
         val otherAppUid = 10124
 
         assertTrue(RootServiceProtocol.isPeerAllowed(0, appUidUser0))
         assertTrue(RootServiceProtocol.isPeerAllowed(appUidUser0, appUidUser0))
-        assertTrue(RootServiceProtocol.isPeerAllowed(appUidUser10, appUidUser0))
+        assertFalse(RootServiceProtocol.isPeerAllowed(appUidUser10, appUidUser0))
 
         assertFalse(RootServiceProtocol.isPeerAllowed(otherAppUid, appUidUser0))
         assertFalse(RootServiceProtocol.isPeerAllowed(2000, appUidUser0))

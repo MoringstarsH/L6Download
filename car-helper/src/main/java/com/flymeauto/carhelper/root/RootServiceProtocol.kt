@@ -1,11 +1,28 @@
 package com.flymeauto.carhelper.root
 
+import com.flymeauto.shared.GrantSafety
 import org.json.JSONObject
 
 object RootServiceProtocol {
     const val SOCKET_NAME = "l6helper_rootsvc"
     const val PER_USER_RANGE = 100_000
-    const val PROTOCOL_VERSION = 1
+    const val PROTOCOL_VERSION = 2
+    const val INSTALL_TIMEOUT_MS = 1_080_000
+    val buildVersion = com.flymeauto.carhelper.BuildConfig.VERSION_CODE.toString() + "/" +
+        com.flymeauto.carhelper.BuildConfig.VERSION_NAME
+
+    fun compatible(ping: RootServiceResponse): Boolean = ping.ok &&
+        ping.data["protocolVersion"] == PROTOCOL_VERSION.toString() && ping.data["buildVersion"] == buildVersion
+
+    fun timeout(action: String, default: Int) =
+        if (action == ACTION_INSTALL_APK) maxOf(INSTALL_TIMEOUT_MS, default) else default
+
+    fun installUncertain(response: RootServiceResponse): Boolean {
+        if (response.data["dispatched"] == "false") return false
+        val failure = Regex("""(?im)^\s*Failure\b""").containsMatchIn(response.output)
+        val success = Regex("""(?im)^\s*Success\s*$""").containsMatchIn(response.output)
+        return !failure && !(response.ok && response.exitCode == 0 && success)
+    }
 
     const val ACTION_PING = "ping"
     const val ACTION_ENABLE_WIRELESS_ADB = "enable_wireless_adb"
@@ -47,16 +64,14 @@ object RootServiceProtocol {
         "accessibility_enabled",
         "enabled_notification_listeners"
     )
-    private val SAFE_SERVICE_LIST_REGEX = Regex("""^[a-zA-Z0-9._/$:]{1,4096}$""")
 
     /**
-     * 严格校验 Unix 域套接字对端 UID：仅允许 root (uid 0) 或本应用相同 appId。
+     * 严格校验 Unix 域套接字对端 UID：仅允许 root (uid 0) 或用户 0 下本应用的完整 UID。
      */
     fun isPeerAllowed(peerUid: Int, allowedAppUid: Int): Boolean {
         if (peerUid < 0) return false
         if (peerUid == 0) return true
-        if (allowedAppUid <= 0) return false
-        return (peerUid % PER_USER_RANGE) == (allowedAppUid % PER_USER_RANGE)
+        return allowedAppUid in 1 until PER_USER_RANGE && peerUid == allowedAppUid
     }
 
     fun isValidPackageName(pkg: String): Boolean {
@@ -86,7 +101,7 @@ object RootServiceProtocol {
     fun isValidSecureSettingValue(key: String, value: String): Boolean = when (key) {
         "accessibility_enabled" -> value == "0" || value == "1"
         "enabled_accessibility_services",
-        "enabled_notification_listeners" -> value.isNotBlank() && SAFE_SERVICE_LIST_REGEX.matches(value)
+        "enabled_notification_listeners" -> value.isNotBlank() && GrantSafety.list(value)
         else -> false
     }
 
