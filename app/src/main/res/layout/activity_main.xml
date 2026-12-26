@@ -359,6 +359,57 @@
                         android:src="@drawable/ic_next" />
                 </LinearLayout>
 
+                <!-- 极简银河风格开关：安装时可选赋予应用全部权限（默认关闭） -->
+                <LinearLayout
+                    android:id="@+id/grantAllRow"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_galaxy_card"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:foreground="?attr/selectableItemBackground"
+                    android:gravity="center_vertical"
+                    android:minHeight="68dp"
+                    android:orientation="horizontal"
+                    android:paddingLeft="16dp"
+                    android:paddingTop="12dp"
+                    android:paddingRight="14dp"
+                    android:paddingBottom="12dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="12dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="安装时赋予应用全部权限"
+                            android:textColor="#131E32"
+                            android:textSize="15sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvGrantAllSummary"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="3dp"
+                            android:lineSpacingExtra="2dp"
+                            android:text="默认仅授予基础运行时权限（-g）"
+                            android:textColor="#60718B"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <androidx.appcompat.widget.SwitchCompat
+                        android:id="@+id/swGrantAllPermissions"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:checked="false" />
+                </LinearLayout>
+
                 <LinearLayout
                     android:id="@+id/toggleOptions"
                     android:layout_width="match_parent"
@@ -956,7 +1007,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="24dp"
                         android:gravity="center"
-                        android:text="L6Download 1.6.1"
+                        android:text="L6Download 1.7.0"
                         android:textColor="#93A2B7"
                         android:textSize="12sp" />
                 </LinearLayout>

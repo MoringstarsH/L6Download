@@ -273,7 +273,8 @@ object HotspotIpv6Scanner {
         mode: ConnectionMode,
         rawHost: String,
         port: Int,
-        log: (String) -> Unit
+        log: (String) -> Unit,
+        onCarHelperUnauthorized: ((String) -> Unit)? = null
     ): Boolean {
         val cleanHost = LocalApkHttpServer.normalizeHost(rawHost)
         val ipVer = if (LocalApkHttpServer.isIpv6(cleanHost)) "IPv6" else "IPv4"
@@ -320,12 +321,19 @@ object HotspotIpv6Scanner {
                     log("[测试] ✅ 车机插件健康检查通过：L6Helper v${health.pluginVersion} (协议 v${health.protocolVersion})")
                     val saved = CarHelperStore(context).load()
                     if (saved != null && saved.token.length >= 32) {
+                        if (!saved.matchesTarget(cleanHost, port)) {
+                            log("[测试] ⚠️ 目标地址已变更（已配对 ${saved.host}:${saved.port}），已禁止向新目标发送旧凭证，请前往「车机插件」重新配对。")
+                            return false
+                        }
                         try {
                             val st = client.status(cleanHost, port, saved.token)
                             log("[测试] ✅ 已配对凭证校验通过！\n${st.toDisplaySummary()}")
                             true
                         } catch (e: CarHelperApiException) {
-                            log("[测试] ⚠️ 插件服务可达，但当前 Bearer Token 失效 (HTTP ${e.statusCode})，请在「更多能力 → 车机插件」重新输入 6 位配对码。")
+                            if (e.statusCode == 401) {
+                                onCarHelperUnauthorized?.invoke("配对凭证已失效，请重新配对")
+                            }
+                            log("[测试] ⚠️ 插件服务可达，但当前配对凭证已失效 (HTTP ${e.statusCode})，请在「更多能力 → 车机插件」重新输入 6 位配对码。")
                             false
                         }
                     } else {

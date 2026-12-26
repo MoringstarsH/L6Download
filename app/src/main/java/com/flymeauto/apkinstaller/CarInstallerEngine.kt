@@ -52,7 +52,12 @@ data class InstallConfig(
     val preferredIface: String? = null,
     val phoneIpManuallyEdited: Boolean = false,
     val helperToken: String? = null,
-    val apkFile: File? = null
+    val apkFile: File? = null,
+    val grantAllPermissions: Boolean = false,
+    val apkPermissionProfile: ApkPermissionProfile? = null,
+    val helperPairing: CarHelperPairing? = null,
+    val onUnauthorized: (() -> Unit)? = null,
+    val onProgressStatus: ((String) -> Unit)? = null
 )
 
 data class InstallExecutionResult(
@@ -62,7 +67,8 @@ data class InstallExecutionResult(
     val remotePath: String?,
     val installInvoked: Boolean,
     val cleanupAttempted: Boolean = false,
-    val cleanupSucceeded: Boolean? = null
+    val cleanupSucceeded: Boolean? = null,
+    val permissionReport: PermissionGrantReportSummary? = null
 )
 
 interface AdbTransferClient : Closeable {
@@ -238,7 +244,20 @@ class CarInstallerEngine internal constructor(
     }
 
     private fun runCarHelperFlow(config: InstallConfig): InstallExecutionResult {
-        val token = config.helperToken?.trim().orEmpty()
+        val pairing = config.helperPairing
+        if (pairing != null && !pairing.matchesTarget(config.carIp, config.carPort)) {
+            val msg = "目标地址已变更（已配对 ${pairing.host}:${pairing.port}，当前 ${config.carIp}:${config.carPort}），已禁止携带旧凭证发送请求，请重新配对。"
+            log("[插件] 🚫 $msg")
+            return InstallExecutionResult(
+                outcome = InstallOutcome.FAILED,
+                stage = InstallStage.CONNECT,
+                message = "目标地址已变更，请重新配对",
+                remotePath = null,
+                installInvoked = false
+            )
+        }
+
+        val token = (pairing?.token ?: config.helperToken)?.trim().orEmpty()
         if (token.length < 32) {
             val msg = "尚未与车机插件完成配对，请先在「更多能力 → 车机插件（L6Helper）」输入 6 位配对码完成绑定。"
             log("[插件] ❌ $msg")
@@ -260,42 +279,82 @@ class CarInstallerEngine internal constructor(
                 token = token,
                 apkName = config.apkName,
                 openStream = { openApkStream(config) },
+                grantAllPermissions = config.grantAllPermissions,
                 isCancelled = isCancelled,
-                log = log
+                log = log,
+                onStageUpdate = { stageText -> config.onProgressStatus?.invoke(stageText) },
+                onConnectionOpened = onResourceOpened,
+                onConnectionClosed = onResourceClosed
             )
             if (res.output.isNotBlank()) {
                 res.output.lines().forEach { line ->
                     if (line.isNotBlank()) log("[车机] $line")
                 }
             }
-            return if (res.ok) {
-                log("[插件] ✅ 安装成功（通道=${res.via}，SHA-256 校验通过，临时文件已清理=${res.cleanedUp}）")
-                InstallExecutionResult(
-                    outcome = InstallOutcome.SUCCESS,
-                    stage = InstallStage.INSTALL,
-                    message = "车机插件安装成功（via ${res.via.ifBlank { "adb_shell" }}）",
-                    remotePath = null,
-                    installInvoked = true,
-                    cleanupAttempted = true,
-                    cleanupSucceeded = res.cleanedUp
-                )
-            } else {
-                val detail = res.error.ifBlank { res.output.ifBlank { "退出码 ${res.exitCode}" } }
-                log("[插件] ❌ 安装失败: $detail")
-                InstallExecutionResult(
-                    outcome = InstallOutcome.FAILED,
-                    stage = InstallStage.INSTALL,
-                    message = "车机插件安装失败: $detail",
-                    remotePath = null,
-                    installInvoked = res.exitCode != -1,
-                    cleanupAttempted = true,
-                    cleanupSucceeded = res.cleanedUp
-                )
+            res.permissionReport?.let { report ->
+                log("[权限] 车机赋权汇总：${report.summary}")
+                for (item in report.items) {
+                    log("  - [${item.category}] ${item.name}: ${item.status} (${item.detail})")
+                }
+            }
+            return when {
+                res.ok -> {
+                    val permSuffix = res.permissionReport?.let { "；权限：${it.summary}" }
+                        ?: "（默认仅授予基础运行时权限 -g）"
+                    log("[插件] ✅ 安装成功（通道=${res.via}，SHA-256 校验通过，临时文件已清理=${res.cleanedUp}）$permSuffix")
+                    InstallExecutionResult(
+                        outcome = InstallOutcome.SUCCESS,
+                        stage = InstallStage.INSTALL,
+                        message = "车机插件安装成功（via ${res.via.ifBlank { "adb_shell" }}）$permSuffix",
+                        remotePath = null,
+                        installInvoked = true,
+                        cleanupAttempted = true,
+                        cleanupSucceeded = res.cleanedUp,
+                        permissionReport = res.permissionReport
+                    )
+                }
+                res.uncertain || res.outcome == "UNCERTAIN" -> {
+                    val detail = res.error.ifBlank { "车机安装任务已入队但结果未确认，请在车机核实" }
+                    log("[插件] ⚠️ $detail")
+                    InstallExecutionResult(
+                        outcome = InstallOutcome.UNCERTAIN,
+                        stage = InstallStage.INSTALL,
+                        message = detail,
+                        remotePath = null,
+                        installInvoked = true,
+                        cleanupAttempted = false,
+                        cleanupSucceeded = null,
+                        permissionReport = res.permissionReport
+                    )
+                }
+                else -> {
+                    val detail = res.error.ifBlank {
+                        InstallErrorTranslator.explain(res.installErrorCode, res.output, res.exitCode)
+                    }
+                    log("[插件] ❌ 安装失败: $detail")
+                    InstallExecutionResult(
+                        outcome = InstallOutcome.FAILED,
+                        stage = InstallStage.INSTALL,
+                        message = "车机插件安装失败: $detail",
+                        remotePath = null,
+                        installInvoked = res.exitCode != -1 || !res.jobId.isNullOrBlank(),
+                        cleanupAttempted = true,
+                        cleanupSucceeded = res.cleanedUp,
+                        permissionReport = res.permissionReport
+                    )
+                }
             }
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: CarHelperApiException) {
-            val msg = "车机插件拒绝或返回异常 (HTTP ${e.statusCode}): ${e.message}"
+            if (e.statusCode == 401) {
+                config.onUnauthorized?.invoke()
+            }
+            val msg = if (e.statusCode == 401) {
+                "车机配对凭证已失效 (HTTP 401)，请前往「车机插件」重新输入 6 位配对码。"
+            } else {
+                "车机插件拒绝或返回异常 (HTTP ${e.statusCode}): ${e.message}"
+            }
             log("[插件] ❌ $msg")
             return InstallExecutionResult(
                 outcome = InstallOutcome.FAILED,
@@ -456,6 +515,11 @@ class CarInstallerEngine internal constructor(
 
         if (rawPhoneIp.isBlank()) {
             val msg = "未能识别手机本机 IP，请点击「刷新IP」或手动填写手机 IPv6/IPv4 地址。"
+            log("[网络] ❌ $msg")
+            return InstallExecutionResult(InstallOutcome.FAILED, InstallStage.CONNECT, msg, remoteApkPath, installInvoked = false)
+        }
+        if (!LocalApkHttpServer.isValidNumericIpLiteral(rawPhoneIp)) {
+            val msg = "手机回传地址格式非法（仅允许纯数字 IPv4/IPv6，禁止控制字符与特殊符号）：$rawPhoneIp"
             log("[网络] ❌ $msg")
             return InstallExecutionResult(InstallOutcome.FAILED, InstallStage.CONNECT, msg, remoteApkPath, installInvoked = false)
         }
@@ -747,10 +811,10 @@ class CarInstallerEngine internal constructor(
             log("[校验] ✅ 传输大小校验通过（$sizeMode，本次传输=$transferredBytes，车机=$remoteBytes）")
         }
 
-        // 4. 执行 Flyme Auto 绕过关键字拦截安装
+        // 4. 执行 Flyme Auto 绕过关键字拦截安装（统一带 -g 授予基础运行时权限）
         checkNotCancelled()
-        val userArg = if (config.userId.isNotBlank()) " --user ${config.userId.trim()}" else ""
-        val bypassCmd = "a=in; b=stall; /system/bin/pm \${a}\${b}${userArg} -r -t \"$remoteApkPath\" 2>&1"
+        val effectiveUser = config.userId.trim().ifBlank { "0" }
+        val bypassCmd = "a=in; b=stall; /system/bin/pm \${a}\${b} --user $effectiveUser -r -t -g \"$remoteApkPath\" 2>&1"
 
         log("[安装] 执行 Flyme Auto 绕过命令:")
         log(">> $bypassCmd")
@@ -789,11 +853,37 @@ class CarInstallerEngine internal constructor(
 
         log("[安装] 命令退出码: ${installRes.exitCode}")
         val verdict = evaluatePmInstallResult(installRes)
+        val failExplanation = if (verdict == InstallOutcome.FAILED) {
+            InstallErrorTranslator.explain(null, installRes.output, installRes.exitCode)
+        } else {
+            null
+        }
         when (verdict) {
             InstallOutcome.SUCCESS -> log("[结果] ✅ 安装成功（退出码 0 且车机明确返回 Success）。")
             InstallOutcome.UNCERTAIN -> log("[结果] ⚠️ 安装结果未确认（退出码为 0，但未检测到明确的 Success/Failure 响应，请在车机端核实）。")
-            InstallOutcome.FAILED -> log("[结果] ❌ 安装失败（退出码 ${installRes.exitCode} 或车机返回 Failure，请根据上方车机输出排查）。")
+            InstallOutcome.FAILED -> log("[结果] ❌ $failExplanation")
             InstallOutcome.CANCELLED -> log("[结果] 任务已取消。")
+        }
+
+        // 4.5 勾选「赋予应用全部权限」时，Telnet / ADB 兜底通道同步执行 5 类分类赋权 + 回读验证
+        var permissionReport: PermissionGrantReportSummary? = null
+        if (verdict == InstallOutcome.SUCCESS && config.grantAllPermissions) {
+            val profile = config.apkPermissionProfile
+            if (profile != null) {
+                log("[权限] 开始按 APK 清单 (${profile.packageName}) 逐项授予声明权限并回读校验 ...")
+                config.onProgressStatus?.invoke("正在赋予应用权限并回读...")
+                permissionReport = RemotePermissionGrantRunner.grantAllDeclared(
+                    profile = profile,
+                    userId = effectiveUser,
+                    runShell = runShell,
+                    log = log
+                )
+                for (item in permissionReport.items) {
+                    log("  - [${item.category}] ${item.name}: ${item.status} (${item.detail})")
+                }
+            } else {
+                log("[权限] ⚠️ 未获取到 APK 清单解析信息，跳过高级权限自动授予（基础运行时权限已通过 -g 授予）。")
+            }
         }
 
         // 5. 独立执行并核对清理结果（不影响已确认的安装结果）
@@ -809,9 +899,17 @@ class CarInstallerEngine internal constructor(
         }
 
         val summaryMsg = when (verdict) {
-            InstallOutcome.SUCCESS -> "安装成功" + if (cleanupAttempted && cleanupSucceeded == false) "（但临时文件清理失败）" else ""
+            InstallOutcome.SUCCESS -> buildString {
+                append("安装成功")
+                if (permissionReport != null) {
+                    append("；权限：${permissionReport.summary}")
+                }
+                if (cleanupAttempted && cleanupSucceeded == false) {
+                    append("（但临时文件清理失败）")
+                }
+            }
             InstallOutcome.UNCERTAIN -> "安装结果未确认，请检查车机端"
-            InstallOutcome.FAILED -> "车机安装失败（退出码 ${installRes.exitCode}）"
+            InstallOutcome.FAILED -> failExplanation ?: "车机安装失败（退出码 ${installRes.exitCode}）"
             InstallOutcome.CANCELLED -> "任务已取消"
         }
 
@@ -822,7 +920,8 @@ class CarInstallerEngine internal constructor(
             remotePath = remoteApkPath,
             installInvoked = true,
             cleanupAttempted = cleanupAttempted,
-            cleanupSucceeded = cleanupSucceeded
+            cleanupSucceeded = cleanupSucceeded,
+            permissionReport = permissionReport
         )
     }
 

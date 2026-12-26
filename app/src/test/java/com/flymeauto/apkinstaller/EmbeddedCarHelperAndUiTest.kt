@@ -153,12 +153,14 @@ class EmbeddedCarHelperAndUiTest {
 
         val states = mutableListOf<PluginDeployState>()
         val launchedCommands = mutableListOf<String>()
+        val events = mutableListOf<String>()
         var capturedFile: File? = null
 
         val fakeTelnet = object : TelnetTransport {
             override fun connect(onBanner: (String) -> Unit) = Unit
             override fun exec(command: String, timeoutMs: Long, onLine: (String) -> Unit): ShellResult {
                 launchedCommands.add(command)
+                events.add(if (command == CarHelperDeployer.CLEANUP_OLD_ROOT_SERVICE_CMD) "cleanup" else "launch")
                 return ShellResult(0, "Starting: Intent { cmp=com.flymeauto.carhelper/.MainActivity }")
             }
             override fun close() = Unit
@@ -167,6 +169,7 @@ class EmbeddedCarHelperAndUiTest {
         val deployer = CarHelperDeployer(
             embeddedProvider = provider,
             installExecutor = { cfg ->
+                events.add("install")
                 capturedFile = cfg.apkFile
                 assertNotNull("一键部署应直接传入内置解压后的 File", cfg.apkFile)
                 assertTrue(cfg.apkFile!!.exists())
@@ -212,6 +215,11 @@ class EmbeddedCarHelperAndUiTest {
                 "am start -n com.flymeauto.carhelper/.MainActivity"
             ),
             launchedCommands
+        )
+        assertEquals(
+            "P1-02: 应先完成安装成功，再清理旧 RootServiceMain，最后拉起新版界面",
+            listOf("install", "cleanup", "launch"),
+            events
         )
         assertNotNull(capturedFile)
         assertFalse("部署完成后私有缓存 APK 必须立即清理", capturedFile!!.exists())
@@ -268,8 +276,10 @@ class EmbeddedCarHelperAndUiTest {
         )
 
         assertFalse(result.succeeded)
-        assertEquals(listOf(CarHelperDeployer.CLEANUP_OLD_ROOT_SERVICE_CMD), executedCommands)
-        assertFalse("安装失败时不应调用 am start 拉起", executedCommands.any { it.startsWith("am start") })
+        assertTrue(
+            "P1-02: 传输/安装失败时不得提前杀旧 RootServiceMain 也不得调用 am start",
+            executedCommands.isEmpty()
+        )
         assertEquals(PluginDeployState.Preparing, states[0])
         assertEquals(PluginDeployState.Installing, states[1])
         assertTrue(states[2] is PluginDeployState.Failed)

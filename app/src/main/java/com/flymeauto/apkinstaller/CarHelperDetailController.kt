@@ -15,6 +15,7 @@ import androidx.core.widget.doAfterTextChanged
 
 interface CarHelperDetailHost {
     fun currentCarHost(): String
+    fun currentHelperPort(): Int = CarHelperStore.DEFAULT_PORT
     fun currentMode(): ConnectionMode
     fun onEditCarAddressRequested()
     fun onOneClickDeployRequested()
@@ -161,17 +162,21 @@ class CarHelperDetailController(
 
     fun render(state: InstallerUiState, isCarHelperDetailVisible: Boolean) {
         val carHost = host.currentCarHost()
+        val helperPort = host.currentHelperPort()
         val pairing = state.carHelperPairing
         val status = state.carHelperStatus
         val embeddedVer = state.embeddedCarHelperMeta?.versionName
         val running = state.isRunning
         val hasCarHost = carHost.isNotBlank()
+        val targetMismatch = pairing != null && hasCarHost && !pairing.matchesTarget(carHost, helperPort)
+        val effectivePaired = pairing != null && !targetMismatch
 
         // 1. 「更多能力」主入口卡片同步
         val entry = CarHelperUiFormatter.formatEntry(
             pairing = pairing,
             status = status,
-            awaitingPair = state.awaitingPairingCode
+            awaitingPair = state.awaitingPairingCode,
+            targetMismatch = targetMismatch
         )
         tvHelperMenuSummary.text = entry.subtitle
         applyBadgeStyle(tvHelperMenuBadge, entry.badgeText, entry.badgeTone)
@@ -183,7 +188,8 @@ class CarHelperDetailController(
             statusError = state.carHelperStatusError,
             carHost = carHost,
             embeddedVersion = embeddedVer,
-            awaitingPair = state.awaitingPairingCode
+            awaitingPair = state.awaitingPairingCode,
+            targetMismatch = targetMismatch
         )
         applyBadgeStyle(tvHelperDetailBadge, overview.badgeText, overview.badgeTone)
         tvHelperAddressValue.text = overview.addressSummary
@@ -203,9 +209,9 @@ class CarHelperDetailController(
             tvHelperUpgradeNotice.visibility = View.GONE
         }
 
-        // 顶栏刷新按钮（仅在车机插件详情页且已配对时展示）
-        btnDetailRefresh.visibility = if (isCarHelperDetailVisible && pairing != null) View.VISIBLE else View.GONE
-        btnDetailRefresh.isEnabled = hasCarHost && !running && pairing != null
+        // 顶栏刷新按钮（仅在车机插件详情页且已配对当前目标时展示，防切车后携带旧凭证刷新）
+        btnDetailRefresh.visibility = if (isCarHelperDetailVisible && effectivePaired) View.VISIBLE else View.GONE
+        btnDetailRefresh.isEnabled = hasCarHost && !running && effectivePaired
         btnDetailRefresh.alpha = if (btnDetailRefresh.isEnabled) 1f else 0.4f
 
         // 3. 分步进度 / 结果提示条
@@ -224,9 +230,9 @@ class CarHelperDetailController(
             tvHelperDeployProgress.visibility = View.GONE
         }
 
-        // 4. 核心操作卡三态切换
-        val showConnected = pairing != null
-        val showPair = !showConnected && state.awaitingPairingCode
+        // 4. 核心操作卡三态切换（401 失效或目标地址变更时均直接显示 6 位配对码输入态）
+        val showConnected = effectivePaired
+        val showPair = !showConnected && (state.awaitingPairingCode || targetMismatch)
         val showDeploy = !showConnected && !showPair
 
         helperStepDeploy.visibility = if (showDeploy) View.VISIBLE else View.GONE

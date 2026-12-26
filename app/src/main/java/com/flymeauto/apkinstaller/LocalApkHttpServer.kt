@@ -598,6 +598,34 @@ class LocalApkHttpServer internal constructor(
             return normalizeHost(raw).contains(":")
         }
 
+        private val STRICT_IPV4_REGEX = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""")
+        private val STRICT_IPV6_CHARS_REGEX = Regex("""^[0-9a-fA-F:]{2,45}$""")
+
+        /**
+         * 严格校验是否为合法纯数字 IPv4 / IPv6 字面量（拒绝域名、空白、控制字符、shell 元字符与 %scope）。
+         */
+        fun isValidNumericIpLiteral(raw: String): Boolean {
+            val clean = normalizeHost(raw)
+            if (clean.isEmpty() || clean.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }) {
+                return false
+            }
+            val v4 = STRICT_IPV4_REGEX.matchEntire(clean)
+            if (v4 != null) {
+                return (1..4).all { idx ->
+                    val octet = v4.groupValues[idx].toIntOrNull()
+                    octet != null && octet in 0..255
+                }
+            }
+            if (clean.contains(":") && STRICT_IPV6_CHARS_REGEX.matches(clean)) {
+                return try {
+                    InetAddress.getByName(clean) is Inet6Address
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            return false
+        }
+
         /**
          * 结合所选目标设备网口与系统实际路由表选择手机本机地址：
          * 1. 若已知目标所在网口（如 ap0 / wlan2），优先在该网口上选同协议族地址；

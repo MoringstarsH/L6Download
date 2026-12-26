@@ -116,10 +116,6 @@ class CarHelperDeployer(
             onStateChanged(PluginDeployState.Installing)
             log("[插件部署] 2/3 正在推送安装 L6Helper v$versionName 至车机 ...")
 
-            // 推送安装前静默清理可能残留的旧版 RootServiceMain，避免升级后占用抽象套接字
-            cleanupOldRootServiceSilently(cleanHost, request.telnetPort)
-            if (isCancelled()) throw CancellationException("部署已取消")
-
             val installRes = installExecutor(installConfig)
             if (isCancelled()) throw CancellationException("部署已取消")
             if (installRes.outcome != InstallOutcome.SUCCESS) {
@@ -131,7 +127,11 @@ class CarHelperDeployer(
 
             if (isCancelled()) throw CancellationException("部署已取消")
             onStateChanged(PluginDeployState.Launching)
-            log("[插件部署] 3/3 安装完成，正在自动拉起车机端配对界面 ...")
+            log("[插件部署] 3/3 安装完成，正在清理旧守护进程并拉起新版配对界面 ...")
+
+            // 仅在新版安装成功后、拉起新版前清理旧 RootServiceMain（配合 starter.sh 双保险，避免传输/验签失败时误杀旧服务）
+            cleanupOldRootServiceSilently(cleanHost, request.telnetPort)
+            if (isCancelled()) throw CancellationException("部署已取消")
 
             val launched = launchCarHelperActivity(cleanHost, request.telnetPort)
             onStateChanged(PluginDeployState.Completed(versionName, launched))

@@ -10,7 +10,20 @@ data class CarHelperPairing(
     val token: String,
     val deviceId: String,
     val pairedAtMs: Long
-)
+) {
+    /**
+     * 严格校验当前配对凭证是否绑定到目标车机的地址与端口，防止切车或切端口时误发旧 Bearer Token。
+     */
+    fun matchesTarget(targetHost: String, targetPort: Int): Boolean {
+        val boundHost = LocalApkHttpServer.normalizeHost(host).lowercase()
+        val desiredHost = LocalApkHttpServer.normalizeHost(targetHost).lowercase()
+        return boundHost.isNotBlank() &&
+            boundHost == desiredHost &&
+            port == targetPort &&
+            token.length >= 32 &&
+            deviceId.isNotBlank()
+    }
+}
 
 /**
  * 持久化车机插件（L6Helper）配对凭证于 noBackupFilesDir（禁止云备份与换机迁移，0600 权限）。
@@ -37,6 +50,12 @@ class CarHelperStore(
         } catch (_: Exception) {
             null
         }
+    }
+
+    @Synchronized
+    fun loadForTarget(targetHost: String, targetPort: Int): CarHelperPairing? {
+        val pairing = load() ?: return null
+        return if (pairing.matchesTarget(targetHost, targetPort)) pairing else null
     }
 
     @Synchronized

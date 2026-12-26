@@ -95,9 +95,15 @@ object CarHelperUiFormatter {
     fun formatEntry(
         pairing: CarHelperPairing?,
         status: CarHelperStatus?,
-        awaitingPair: Boolean
+        awaitingPair: Boolean,
+        targetMismatch: Boolean = false
     ): CarHelperEntryModel {
         return when {
+            targetMismatch -> CarHelperEntryModel(
+                badgeText = "目标已变更",
+                badgeTone = CarHelperBadgeTone.PENDING_PAIR,
+                subtitle = "目标地址已变更，请重新配对"
+            )
             pairing != null && status != null -> CarHelperEntryModel(
                 badgeText = "已连接",
                 badgeTone = CarHelperBadgeTone.CONNECTED,
@@ -127,10 +133,12 @@ object CarHelperUiFormatter {
         statusError: String?,
         carHost: String,
         embeddedVersion: String?,
-        awaitingPair: Boolean
+        awaitingPair: Boolean,
+        targetMismatch: Boolean = false
     ): CarHelperStatusOverview {
-        val entry = formatEntry(pairing, status, awaitingPair)
-        val remoteVersion = status?.pluginVersion?.takeIf { it.isNotBlank() }
+        val effectiveStatus = if (targetMismatch) null else status
+        val entry = formatEntry(pairing, effectiveStatus, awaitingPair, targetMismatch)
+        val remoteVersion = effectiveStatus?.pluginVersion?.takeIf { it.isNotBlank() }
 
         val versionSummary = when {
             remoteVersion != null && !embeddedVersion.isNullOrBlank() ->
@@ -143,15 +151,17 @@ object CarHelperUiFormatter {
                 "未读取到版本信息"
         }
 
-        val adbReady = status?.adbConnected == true
+        val adbReady = effectiveStatus?.adbConnected == true
         val adbSummary = when {
+            targetMismatch ->
+                "目标地址已变更，请重新配对"
             pairing == null ->
                 "配对后自动启用"
-            status != null && status.adbConnected -> {
-                val rootTag = if (status.adbShellUid == 0) " (Root)" else ""
+            effectiveStatus != null && effectiveStatus.adbConnected -> {
+                val rootTag = if (effectiveStatus.adbShellUid == 0) " (Root)" else ""
                 "已就绪$rootTag"
             }
-            status != null ->
+            effectiveStatus != null ->
                 "未就绪，可点下方重新初始化"
             !statusError.isNullOrBlank() ->
                 "暂未连通，请确认车机已打开插件后刷新"
@@ -163,16 +173,19 @@ object CarHelperUiFormatter {
         val hasAddress = effectiveHost.isNotBlank()
         val addressSummary = if (hasAddress) effectiveHost else "未设置，点击前往选择车机"
 
-        val upgradeNotice = if (shouldOfferUpgrade(embeddedVersion, remoteVersion)) {
-            "内置插件已更新至 v$embeddedVersion，建议一键升级"
-        } else {
-            null
+        val upgradeNotice = when {
+            targetMismatch ->
+                "目标地址已变更，请重新输入新目标车机屏幕的 6 位配对码"
+            shouldOfferUpgrade(embeddedVersion, remoteVersion) ->
+                "内置插件已更新至 v$embeddedVersion，建议一键升级"
+            else ->
+                null
         }
 
         val deployLabel = primaryDeployButtonLabel(
             embeddedVersion = embeddedVersion,
             remoteVersion = remoteVersion,
-            isPaired = pairing != null
+            isPaired = pairing != null && !targetMismatch
         )
 
         return CarHelperStatusOverview(
@@ -188,7 +201,13 @@ object CarHelperUiFormatter {
         )
     }
 
-    fun formatHomeChannelHint(pairing: CarHelperPairing?, status: CarHelperStatus?): String = when {
+    fun formatHomeChannelHint(
+        pairing: CarHelperPairing?,
+        status: CarHelperStatus?,
+        targetMismatch: Boolean = false
+    ): String = when {
+        targetMismatch ->
+            "目标地址已变更，请前往「车机插件」重新配对后再使用。"
         pairing != null && status != null ->
             "已连接 L6Helper v${status.pluginVersion}，将直接推送并校验安装。"
         pairing != null ->

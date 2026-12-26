@@ -25,6 +25,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.SwitchCompat
 import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.CoroutineScope
@@ -66,6 +67,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnRefreshIp: Button
     private lateinit var btnPickApk: Button
     private lateinit var tvSelectedFile: TextView
+    private lateinit var grantAllRow: View
+    private lateinit var swGrantAllPermissions: SwitchCompat
+    private lateinit var tvGrantAllSummary: TextView
     private lateinit var etUserId: EditText
     private lateinit var cbCleanup: CheckBox
     private lateinit var btnInstall: Button
@@ -93,7 +97,7 @@ class MainActivity : AppCompatActivity() {
     ) { uri: Uri? ->
         if (uri == null) return@registerForActivityResult
         val (name, size) = queryFileMeta(uri)
-        viewModel.coordinator.updateSelectedApk(uri, name, size)
+        viewModel.inspectSelectedApk(uri, name, size)
         viewModel.coordinator.appendLog("[文件] 已选择: $name (${formatSize(size)})")
         if (!name.lowercase().endsWith(".apk")) {
             viewModel.coordinator.appendLog("[提示] 所选文件名未以 .apk 结尾，请确认是否为有效安装包。")
@@ -144,6 +148,9 @@ class MainActivity : AppCompatActivity() {
         btnRefreshIp = findViewById(R.id.btnRefreshIp)
         btnPickApk = findViewById(R.id.btnPickApk)
         tvSelectedFile = findViewById(R.id.tvSelectedFile)
+        grantAllRow = findViewById(R.id.grantAllRow)
+        swGrantAllPermissions = findViewById(R.id.swGrantAllPermissions)
+        tvGrantAllSummary = findViewById(R.id.tvGrantAllSummary)
         etUserId = findViewById(R.id.etUserId)
         cbCleanup = findViewById(R.id.cbCleanup)
         btnInstall = findViewById(R.id.btnInstall)
@@ -155,6 +162,7 @@ class MainActivity : AppCompatActivity() {
             activity = this,
             host = object : CarHelperDetailHost {
                 override fun currentCarHost(): String = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
+                override fun currentHelperPort(): Int = currentHelperPort()
                 override fun currentMode(): ConnectionMode = selectedMode()
                 override fun onEditCarAddressRequested() = openCarAddressEditorOnHome()
                 override fun onOneClickDeployRequested() = startOneClickDeployCarHelper(useExternal = false)
@@ -286,6 +294,16 @@ class MainActivity : AppCompatActivity() {
 
         btnPickApk.setOnClickListener {
             pickApkLauncher.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
+        }
+
+        grantAllRow.setOnClickListener {
+            if (swGrantAllPermissions.isEnabled) {
+                swGrantAllPermissions.isChecked = !swGrantAllPermissions.isChecked
+            }
+        }
+        swGrantAllPermissions.setOnCheckedChangeListener { _, _ ->
+            savePrefs()
+            updateGrantAllSummary(viewModel.uiState.value)
         }
 
         btnSwitchOverlayToHelper.setOnClickListener {
@@ -586,14 +604,18 @@ class MainActivity : AppCompatActivity() {
         btnSwitchOverlayToHelper.visibility =
             if (state.carHelperPairing != null && mode != ConnectionMode.CAR_HELPER) View.VISIBLE else View.GONE
 
+        val targetMismatch = state.carHelperPairing != null && host.isNotBlank() &&
+            !state.carHelperPairing.matchesTarget(host, currentHelperPort())
         tvCarHelperHint.text = CarHelperUiFormatter.formatHomeChannelHint(
             pairing = state.carHelperPairing,
-            status = state.carHelperStatus
+            status = state.carHelperStatus,
+            targetMismatch = targetMismatch
         )
 
         val check = state.lastCheck?.takeIf { it.mode == mode && it.host == host && it.port == effectivePort }
         val status = when {
             host.isBlank() -> "未选择车机"
+            mode == ConnectionMode.CAR_HELPER && targetMismatch -> "目标已变更"
             mode == ConnectionMode.CAR_HELPER && state.carHelperStatus != null -> "已连接"
             mode == ConnectionMode.CAR_HELPER && state.carHelperPairing != null -> "已配对"
             check == null -> "未测试"
@@ -603,7 +625,7 @@ class MainActivity : AppCompatActivity() {
         val label = findViewById<TextView>(R.id.channelLabel)
         label.text = "●  $status   ·   $channel"
         findViewById<View>(R.id.hero).contentDescription = "吉利银河，$status，$channel，切换车机"
-        val isPositive = (mode == ConnectionMode.CAR_HELPER && state.carHelperPairing != null) || check?.passed == true
+        val isPositive = (mode == ConnectionMode.CAR_HELPER && state.carHelperPairing != null && !targetMismatch) || check?.passed == true
         label.setTextColor(
             Color.parseColor(
                 when {
@@ -776,7 +798,7 @@ class MainActivity : AppCompatActivity() {
                 btnInstall.isEnabled = !running || state.canCancel
                 btnInstall.text = when {
                     !running -> "推送并安装"
-                    state.canCancel -> "取消当前任务"
+                    state.canCancel -> state.statusText.ifBlank { "取消当前任务" }
                     else -> state.statusText
                 }
                 findViewById<View>(R.id.btnLocal).isEnabled = !running
@@ -787,6 +809,8 @@ class MainActivity : AppCompatActivity() {
                     text = if (state.canCancel) "取消当前任务" else state.statusText
                 }
                 btnPickApk.isEnabled = !running
+                grantAllRow.isEnabled = !running
+                swGrantAllPermissions.isEnabled = !running
                 btnRefreshIp.isEnabled = !running
                 etCarPort.isEnabled = !running
                 etPhoneIp.isEnabled = !running
@@ -801,12 +825,14 @@ class MainActivity : AppCompatActivity() {
                 tvAdbStatus.text = state.adbStatusText
 
                 updateChannel()
+                updateGrantAllSummary(state)
 
                 val selected = state.selectedApkUri != null
                 btnPickApk.text = if (selected) "更换" else "选择"
                 findViewById<View>(R.id.fileRow).isEnabled = !running
                 findViewById<TextView>(R.id.fileInfo).text = if (selected) {
-                    "${formatSize(state.selectedApkSize)} · 手机存储"
+                    val pkgHint = state.selectedApkPermissionProfile?.let { " · ${it.packageName}" }.orEmpty()
+                    "${formatSize(state.selectedApkSize)}$pkgHint"
                 } else {
                     "从手机存储选择"
                 }
@@ -817,7 +843,7 @@ class MainActivity : AppCompatActivity() {
                     tvLog.text = state.logText
                     val last = state.logText.trim().substringAfterLast('\n').substringAfter("] ")
                     findViewById<TextView>(R.id.feedback).text =
-                        if (last.isBlank() || last.contains("L6Download 1.6.1") || last.contains("已内置车机插件")) {
+                        if (last.isBlank() || last.contains("L6Download 1.7.0") || last.contains("已内置车机插件")) {
                             "请在驻车状态下操作"
                         } else {
                             last
@@ -1129,6 +1155,25 @@ class MainActivity : AppCompatActivity() {
         viewModel.startTestConnection(mode, carIp, carPort)
     }
 
+    private fun updateGrantAllSummary(state: InstallerUiState) {
+        if (!swGrantAllPermissions.isChecked) {
+            tvGrantAllSummary.text = "默认仅授予基础运行时权限（-g）"
+            tvGrantAllSummary.setTextColor(Color.parseColor("#60718B"))
+            return
+        }
+        val profile = state.selectedApkPermissionProfile
+        if (state.selectedApkUri == null) {
+            tvGrantAllSummary.text = "开启后将按 APK 清单自动授予悬浮窗、文件访问、电池白名单、无障碍等权限"
+            tvGrantAllSummary.setTextColor(Color.parseColor("#215BD7"))
+        } else if (profile == null) {
+            tvGrantAllSummary.text = "正在解析 APK 权限声明..."
+            tvGrantAllSummary.setTextColor(Color.parseColor("#215BD7"))
+        } else {
+            tvGrantAllSummary.text = profile.formatGrantAllSummary()
+            tvGrantAllSummary.setTextColor(Color.parseColor("#0D8A5A"))
+        }
+    }
+
     private fun startOneClickDeployCarHelper(useExternal: Boolean) {
         if (viewModel.coordinator.isTaskRunning()) return
         val carIp = LocalApkHttpServer.normalizeHost(etCarIp.text.toString())
@@ -1144,10 +1189,14 @@ class MainActivity : AppCompatActivity() {
         }
         val httpPort = etHttpPort.text.toString().trim().toIntOrNull()?.takeIf { it in 1024..65535 } ?: 8088
         val phoneIp = resolvePhoneIpForTelnet(carIp)
+        if (phoneIp.isNotEmpty() && !LocalApkHttpServer.isValidNumericIpLiteral(phoneIp)) {
+            viewModel.coordinator.appendLog("[错误] 手机回传地址格式非法，请输入合法的纯数字 IPv4 或 IPv6 地址。")
+            return
+        }
         savePrefs()
 
         viewModel.startOneClickDeployCarHelper(
-            PluginDeployRequest(
+            request = PluginDeployRequest(
                 carIp = carIp,
                 telnetPort = telnetPort,
                 phoneIp = phoneIp,
@@ -1156,7 +1205,8 @@ class MainActivity : AppCompatActivity() {
                 phoneIpManuallyEdited = phoneIpManuallyEdited,
                 externalApkUri = if (useExternal) state.selectedPluginApkUri else null,
                 externalApkMeta = if (useExternal) state.selectedPluginApkMeta else null
-            )
+            ),
+            helperPort = currentHelperPort()
         )
     }
 
@@ -1277,8 +1327,15 @@ class MainActivity : AppCompatActivity() {
         } else {
             LocalApkHttpServer.normalizeHost(etPhoneIp.text.toString())
         }
+        if (mode == ConnectionMode.TELNET_HTTP && finalPhoneIp.isNotEmpty() && !LocalApkHttpServer.isValidNumericIpLiteral(finalPhoneIp)) {
+            viewModel.coordinator.appendLog("[错误] 手机回传地址格式非法，仅支持纯数字 IPv4 或 IPv6 地址（拒绝非法/控制字符）。")
+            return
+        }
 
         savePrefs()
+        val matchedToken = state.carHelperPairing
+            ?.takeIf { it.matchesTarget(carIp, carPort) }
+            ?.token
         val config = InstallConfig(
             mode = mode,
             carIp = carIp,
@@ -1292,7 +1349,10 @@ class MainActivity : AppCompatActivity() {
             cleanupAfterInstall = cbCleanup.isChecked,
             preferredIface = state.selectedTargetIface,
             phoneIpManuallyEdited = phoneIpManuallyEdited,
-            helperToken = state.carHelperPairing?.token
+            helperToken = matchedToken,
+            grantAllPermissions = swGrantAllPermissions.isChecked,
+            apkPermissionProfile = state.selectedApkPermissionProfile,
+            helperPairing = state.carHelperPairing
         )
         viewModel.startInstall(config)
     }
@@ -1369,6 +1429,7 @@ class MainActivity : AppCompatActivity() {
             .putString("channel_mode", mode.name)
             .putBoolean("is_telnet", mode == ConnectionMode.TELNET_HTTP)
             .putBoolean("cleanup", cbCleanup.isChecked)
+            .putBoolean("grant_all_permissions", swGrantAllPermissions.isChecked)
         if (phoneIpManuallyEdited) {
             editor.putString("manual_phone_ip", etPhoneIp.text.toString().trim())
         } else {
@@ -1425,6 +1486,7 @@ class MainActivity : AppCompatActivity() {
         etHttpPort.setText(prefs.getString("http_port", "8088"))
         etUserId.setText(prefs.getString("user_id", ""))
         cbCleanup.isChecked = prefs.getBoolean("cleanup", true)
+        swGrantAllPermissions.isChecked = prefs.getBoolean("grant_all_permissions", false)
     }
 
     private fun formatSize(bytes: Long): String {
