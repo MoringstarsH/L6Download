@@ -386,6 +386,7 @@ class StageTwoHardeningTest {
                         } else {
                             200 to JSONObject()
                                 .put("jobId", "job_badsha")
+                                .put("ok", true).put("exitCode", 0)
                                 .put("status", "SUCCEEDED")
                                 .put("sha256", "0".repeat(64)) // wrong sha
                                 .put("bytesReceived", apkBytes.size)
@@ -747,6 +748,7 @@ class StageTwoHardeningTest {
                             }
                             200 to JSONObject()
                                 .put("jobId", "job_t01")
+                                .put("ok", true)
                                 .put("status", st)
                                 .put("queuedPosition", if (st == "QUEUED") 1 else 0)
                                 .put("via", "adb_shell")

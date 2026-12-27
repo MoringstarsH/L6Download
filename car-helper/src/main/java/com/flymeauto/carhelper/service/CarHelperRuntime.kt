@@ -26,6 +26,7 @@ import com.flymeauto.carhelper.server.CarHelperHttpServer
 import com.flymeauto.carhelper.server.LanAccessGuard
 import com.flymeauto.carhelper.server.PairingAuthManager
 import com.flymeauto.carhelper.server.PairingCodeState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -39,6 +40,16 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+internal fun runLocalAction(action: String, onFailure: (String) -> Unit, block: () -> Unit) {
+    try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        onFailure("$action 失败：${e.message ?: e.javaClass.simpleName}")
+    }
+}
+
 data class CarHelperUiState(
     val serverRunning: Boolean = false,
     val serverPort: Int = CarHelperHttpServer.DEFAULT_PORT,
@@ -48,6 +59,7 @@ data class CarHelperUiState(
     val adbStatus: LocalAdbShellStatus = LocalAdbShellStatus(),
     val apps: List<CarAppInfo> = emptyList(),
     val busy: Boolean = false,
+    val localError: String? = null,
     val bootAutoStart: Boolean = false,
     val logText: String = "",
     val logVersion: Long = 0L
@@ -187,44 +199,42 @@ class CarHelperRuntime private constructor(
         refreshUiSnapshot()
     }
 
-    fun ensureAdbShellAsync() {
+    private fun reportLocalFailure(message: String) {
+        _uiState.update { it.copy(localError = message) }
+        appendLog("[本机] $message")
+    }
+
+    private fun launchLocal(action: String, onFailure: (String) -> Unit = {}, block: () -> Unit) {
         scope.launch {
-            _uiState.update { it.copy(busy = true) }
+            _uiState.update { it.copy(busy = true, localError = null) }
             try {
-                ensureAdbShell()
-                refreshAppsInternal()
+                runLocalAction(action, { message ->
+                    reportLocalFailure(message)
+                    runLocalAction("通知界面", ::reportLocalFailure) { onFailure(message) }
+                }, block)
+                runLocalAction("刷新状态", ::reportLocalFailure) { refreshUiSnapshot() }
             } finally {
                 _uiState.update { it.copy(busy = false) }
-                refreshUiSnapshot()
             }
         }
     }
 
-    fun refreshAppsAsync() {
-        scope.launch {
-            _uiState.update { it.copy(busy = true) }
-            try {
-                refreshAppsInternal()
-            } finally {
-                _uiState.update { it.copy(busy = false) }
-                refreshUiSnapshot()
-            }
-        }
+    fun ensureAdbShellAsync() = launchLocal("初始化本机 ADB") {
+        ensureAdbShell()
+        refreshAppsInternal()
     }
+
+    fun refreshAppsAsync() = launchLocal("刷新应用列表") { refreshAppsInternal() }
 
     fun setOverlayAsync(packageName: String, allow: Boolean, onDone: (OverlaySetOutcome) -> Unit = {}) {
-        scope.launch {
-            _uiState.update { it.copy(busy = true) }
-            try {
-                val mode = if (allow) "allow" else "default"
-                val outcome = setOverlay(packageName, mode)
-                appendLog("[悬浮窗] $packageName -> $mode | 结果=${if (outcome.ok) "成功" else "失败"} (${outcome.message})")
-                refreshAppsInternal()
-                onDone(outcome)
-            } finally {
-                _uiState.update { it.copy(busy = false) }
-                refreshUiSnapshot()
-            }
+        launchLocal("设置悬浮窗 $packageName", { message ->
+            onDone(OverlaySetOutcome(false, packageName, "", "", false, "local", message))
+        }) {
+            val mode = if (allow) "allow" else "default"
+            val outcome = setOverlay(packageName, mode)
+            appendLog("[悬浮窗] $packageName -> $mode | 结果=${if (outcome.ok) "成功" else "失败"} (${outcome.message})")
+            refreshAppsInternal()
+            runLocalAction("通知界面", ::reportLocalFailure) { onDone(outcome) }
         }
     }
 

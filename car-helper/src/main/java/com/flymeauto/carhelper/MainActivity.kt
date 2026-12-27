@@ -164,9 +164,10 @@ class MainActivity : AppCompatActivity() {
         }
         tvAdbMeta.text = "$keyBadge  ·  $keysBadge"
 
-        if (!adb.lastError.isNullOrBlank()) {
+        val error = st.localError ?: adb.lastError
+        if (!error.isNullOrBlank()) {
             tvAdbError.visibility = View.VISIBLE
-            tvAdbError.text = "最近错误：${adb.lastError}"
+            tvAdbError.text = "最近错误：$error"
         } else {
             tvAdbError.visibility = View.GONE
         }

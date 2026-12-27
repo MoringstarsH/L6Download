@@ -178,7 +178,7 @@ class CarHelperClient(
         val resp = requestJson(
             method = "GET",
             urlStr = buildUrl(rawHost, port, "/api/v1/health"),
-            token = null,
+            pairing = null,
             body = null,
             onConnectionOpened = onConnectionOpened,
             onConnectionClosed = onConnectionClosed
@@ -216,7 +216,7 @@ class CarHelperClient(
         val resp = requestJson(
             method = "POST",
             urlStr = buildUrl(rawHost, port, "/api/v1/pair"),
-            token = null,
+            pairing = null,
             body = payload,
             onConnectionOpened = onConnectionOpened,
             onConnectionClosed = onConnectionClosed
@@ -253,7 +253,7 @@ class CarHelperClient(
         val resp = requestJson(
             method = "GET",
             urlStr = buildUrl(rawHost, port, "/api/v1/status"),
-            token = pairing.token,
+            pairing = pairing,
             body = null,
             onConnectionOpened = onConnectionOpened,
             onConnectionClosed = onConnectionClosed
@@ -275,7 +275,7 @@ class CarHelperClient(
         val resp = requestJson(
             method = "POST",
             urlStr = buildUrl(rawHost, port, "/api/v1/adb-shell/ensure"),
-            token = pairing.token,
+            pairing = pairing,
             body = JSONObject(),
             customReadTimeoutMs = 60_000,
             onConnectionOpened = onConnectionOpened,
@@ -298,7 +298,7 @@ class CarHelperClient(
         val resp = requestJson(
             method = "GET",
             urlStr = buildUrl(rawHost, port, "/api/v1/apps"),
-            token = pairing.token,
+            pairing = pairing,
             body = null,
             customReadTimeoutMs = 45_000,
             onConnectionOpened = onConnectionOpened,
@@ -341,7 +341,7 @@ class CarHelperClient(
         val resp = requestJson(
             method = "POST",
             urlStr = buildUrl(rawHost, port, "/api/v1/overlay/set"),
-            token = pairing.token,
+            pairing = pairing,
             body = payload,
             allowNon2xxJson = true,
             onConnectionOpened = onConnectionOpened,
@@ -377,7 +377,7 @@ class CarHelperClient(
         val resp = requestJson(
             method = "POST",
             urlStr = buildUrl(rawHost, port, "/api/v1/permission/grant"),
-            token = pairing.token,
+            pairing = pairing,
             body = payload,
             allowNon2xxJson = true,
             onConnectionOpened = onConnectionOpened,
@@ -408,13 +408,14 @@ class CarHelperClient(
         val resp = requestJson(
             method = "GET",
             urlStr = buildUrl(rawHost, port, "/api/v1/install/jobs/$jobId"),
-            token = pairing.token,
+            pairing = pairing,
             body = null,
             customReadTimeoutMs = 15_000,
             onConnectionOpened = onConnectionOpened,
             onConnectionClosed = onConnectionClosed
         )
         verifyResponseIdentityHeader(pairing, resp.serverIdentityHeader)
+        if (resp.statusCode != 200) throw java.net.ProtocolException("轮询安装任务要求 HTTP 200")
         return parseInstallJob(resp.json)
     }
 
@@ -466,7 +467,6 @@ class CarHelperClient(
             readTimeout = installReadTimeoutMs
             doOutput = true
             setFixedLengthStreamingMode(exactSize)
-            setRequestProperty("Authorization", "Bearer ${pairing.token}")
             setRequestProperty("X-Async-Install", "1")
             setRequestProperty("Content-Type", "application/vnd.android.package-archive")
             setRequestProperty("X-Apk-Sha256", sha256Hex)
@@ -486,6 +486,7 @@ class CarHelperClient(
             onConnectionOpened(stream)
             try {
                 stream.use { inp ->
+                    conn.authorize(pairing)
                     conn.outputStream.use { out ->
                         val buf = ByteArray(64 * 1024)
                         var sent = 0L
@@ -1085,10 +1086,14 @@ class CarHelperClient(
         val serverIdentityHeader: String
     )
 
+    private fun HttpURLConnection.authorize(pairing: CarHelperPairing) {
+        CarHelperStore.authorize(pairing) { token -> setRequestProperty("Authorization", "Bearer $token") }
+    }
+
     private fun requestJson(
         method: String,
         urlStr: String,
-        token: String?,
+        pairing: CarHelperPairing?,
         body: JSONObject?,
         customReadTimeoutMs: Int = readTimeoutMs,
         allowNon2xxJson: Boolean = false,
@@ -1100,9 +1105,6 @@ class CarHelperClient(
             instanceFollowRedirects = false
             connectTimeout = connectTimeoutMs
             readTimeout = customReadTimeoutMs
-            if (!token.isNullOrBlank()) {
-                setRequestProperty("Authorization", "Bearer $token")
-            }
             if (body != null) {
                 doOutput = true
                 val bytes = body.toString().toByteArray(Charsets.UTF_8)
@@ -1113,6 +1115,7 @@ class CarHelperClient(
         val handle = Closeable { conn.disconnect() }
         onConnectionOpened(handle)
         return try {
+            if (pairing != null) conn.authorize(pairing)
             if (body != null) {
                 val bytes = body.toString().toByteArray(Charsets.UTF_8)
                 conn.outputStream.use { it.write(bytes) }
@@ -1144,14 +1147,25 @@ class CarHelperClient(
 
     internal fun parseInstallJob(json: JSONObject): CarHelperInstallJobStatus {
         // S13: 缺失或非法 status 绝不默认 FAILED，直接抛异常交由轮询判定异常/UNCERTAIN
-        val rawStatus = if (json.has("status") && !json.isNull("status")) {
-            json.optString("status", "").trim().uppercase()
-        } else {
-            ""
-        }
+        val rawStatus = json.opt("status") as? String ?: ""
         if (rawStatus !in VALID_JOB_STATUSES) {
             throw java.net.ProtocolException("车机安装任务响应缺少合法 status 字段: '${rawStatus.ifBlank { "<missing>" }}'")
         }
+        fun invalid(field: String): Nothing = throw java.net.ProtocolException("轮询字段缺失或非法: $field")
+        val jobId = (json.opt("jobId") as? String)?.takeIf { it.isNotBlank() } ?: invalid("jobId")
+        val ok = json.opt("ok") as? Boolean ?: invalid("ok")
+        val exitCode = json.opt("exitCode") as? Int ?: invalid("exitCode")
+        val sha = (json.opt("sha256") as? String)?.takeIf { it.matches(Regex("[a-fA-F0-9]{64}")) }
+            ?: invalid("sha256")
+        val bytes = when (val value = json.opt("bytesReceived")) {
+            is Long -> value
+            is Int -> value.toLong()
+            else -> invalid("bytesReceived")
+        }
+        if (bytes <= 0) invalid("bytesReceived")
+        val cleaned = json.opt("cleanedUp") as? Boolean ?: invalid("cleanedUp")
+        if (json.has("queuedPosition") && json.opt("queuedPosition") !is Int) invalid("queuedPosition")
+        if (rawStatus == "SUCCEEDED" && (!ok || exitCode != 0)) invalid("SUCCEEDED / ok / exitCode")
         val reportObj = json.optJSONObject("permissionReport")
         if (!json.isNull("permissionReport") && reportObj == null) {
             throw java.net.ProtocolException("permissionReport 格式异常")
@@ -1185,21 +1199,21 @@ class CarHelperClient(
             null
         }
         return CarHelperInstallJobStatus(
-            jobId = json.optString("jobId", "").trim(),
+            jobId = jobId,
             status = rawStatus,
             queuedPosition = json.optInt("queuedPosition", 0),
             packageName = json.optString("packageName", ""),
             via = json.optString("via", ""),
-            exitCode = json.optInt("exitCode", -1),
+            exitCode = exitCode,
             output = json.optString("output", ""),
             installErrorCode = if (json.has("installErrorCode") && !json.isNull("installErrorCode")) {
                 json.optString("installErrorCode").takeIf { it.isNotBlank() }
             } else null,
             message = json.optString("message", ""),
             error = json.optString("error", ""),
-            sha256 = json.optString("sha256", "").trim().lowercase(),
-            bytesReceived = json.optLong("bytesReceived", -1L),
-            cleanedUp = json.optBoolean("cleanedUp", false),
+            sha256 = sha.lowercase(),
+            bytesReceived = bytes,
+            cleanedUp = cleaned,
             permissionReport = report
         )
     }

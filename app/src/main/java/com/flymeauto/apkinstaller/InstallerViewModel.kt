@@ -1056,8 +1056,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                     carAndroidId = finalAndroidId,
                     serverIdentity = finalIdentity
                 )
-                store.save(finalPairing)
-                return finalPairing to st
+                return store.save(finalPairing) to st
             } finally {
                 unregisterSecret(resp.token)
             }

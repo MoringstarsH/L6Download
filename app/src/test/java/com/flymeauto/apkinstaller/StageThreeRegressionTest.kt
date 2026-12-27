@@ -35,16 +35,15 @@ class StageThreeRegressionTest {
         val file = File(tmp.root, "pair.json")
         val store = CarHelperStore(file)
         val pairing = CarHelperPairing("127.0.0.1", 1234, "a".repeat(64), "phone", 1L, "car")
-        store.save(pairing)
+        val saved = store.save(pairing)
         val latest = pairing.copy(token = "b".repeat(64))
         if (File.separatorChar == '\\') {
             // Windows File.renameTo refuses an existing destination; Android and Linux replace it.
             val failure = assertThrows(IOException::class.java) { store.save(latest) }
             assertTrue(failure.message.orEmpty().contains("原子替换"))
-            assertEquals(pairing, store.load())
+            assertEquals(saved, store.load())
         } else {
-            store.save(latest)
-            assertEquals(latest, store.load())
+            assertEquals(store.save(latest), store.load())
         }
         assertEquals(listOf(file), tmp.root.listFiles()!!.toList())
         assertFalse(File("src/main/java/com/flymeauto/apkinstaller/CarHelperStore.kt").readText().contains("java.nio.file"))
@@ -241,6 +240,62 @@ class StageThreeRegressionTest {
         }
     }
 
+    @Test fun clearOrBlockBetweenPreflightAndHeaderStopsStatusAndUpload() {
+        for (upload in listOf(false, true)) {
+            val file = File(tmp.root, "credential-$upload")
+            val store = CarHelperStore(file)
+            val other = CarHelperStore(file, { src, dst -> src.renameTo(dst) }, { false })
+            ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { server ->
+                val host = "127.0.0.1"
+                val port = server.localPort
+                val original = CarHelperPairing(host, port, "a".repeat(64), "phone", 1L, "car")
+                store.save(original)
+                val stale = requireNotNull(other.load())
+                val requests = CopyOnWriteArrayList<String>()
+                val worker = thread {
+                    while (!server.isClosed) {
+                        val socket = try { server.accept() } catch (_: IOException) { break }
+                        socket.use {
+                            val input = it.getInputStream().bufferedReader()
+                            requests.add(input.readLine().orEmpty().split(" ").getOrNull(1).orEmpty())
+                            while (!input.readLine().isNullOrBlank()) { }
+                            val body = JSONObject().put("ok", true).put("service", "l6helper")
+                                .put("serverIdentity", original.serverIdentity).toString()
+                            it.getOutputStream().write(("HTTP/1.1 200 OK\r\nConnection: close\r\n" +
+                                "Content-Length: ${body.length}\r\n\r\n$body").toByteArray())
+                        }
+                    }
+                }
+                try {
+                    val cleared = AtomicBoolean(false)
+                    val revoke: (java.io.Closeable) -> Unit = {
+                        if (cleared.compareAndSet(false, true)) {
+                            if (upload) assertThrows(IOException::class.java) { other.clear() } else store.clear()
+                        }
+                    }
+                    val client = CarHelperClient()
+                    assertThrows(java.net.ProtocolException::class.java) {
+                        if (upload) client.installApk(rawHost = host, port = port, pairing = stale,
+                            apkName = "test.apk", openStream = { ByteArrayInputStream(byteArrayOf(1)) },
+                            onConnectionClosed = revoke)
+                        else client.status(host, port, stale, onConnectionClosed = revoke)
+                    }
+                    assertEquals(listOf("/api/v1/health"), requests)
+                    assertEquals(upload, store.isClearBlocked())
+                    store.clear()
+                    val fresh = store.save(original)
+                    assertThrows(java.net.ProtocolException::class.java) {
+                        CarHelperStore.authorize(stale.copy()) { fail("stale bearer") }
+                    }
+                    CarHelperStore.authorize(fresh) { assertEquals(original.token, it) }
+                } finally {
+                    server.close()
+                    worker.join(1500)
+                }
+            }
+        }
+    }
+
     @Test fun post202IdentityOrFieldAnomalyRemainsUncertainInClientAndEngine() {
         val carId = "car-post202"
         val goodIdentity = CarHelperPairing.computeServerIdentity(carId)
@@ -249,7 +304,9 @@ class StageThreeRegressionTest {
         val sha = MessageDigest.getInstance("SHA-256").digest(apkBytes).joinToString("") { "%02x".format(it) }
 
         val scenarios = listOf(
-            Triple(goodIdentity, JSONObject().put("jobId", "job_nullitem").put("status", "QUEUED"), false),
+            *listOf("job_nullitem", "job_badok", "job_killed", "job_wrongtype", "job_http201", "job_revoked").map {
+                Triple(goodIdentity, JSONObject().put("jobId", it).put("status", "QUEUED"), false)
+            }.toTypedArray(),
             // (responseIdentityHeader, bodyJson, expectUnauthorized)
             Triple(
                 wrongIdentity,
@@ -270,6 +327,9 @@ class StageThreeRegressionTest {
 
         for ((respIdHeader, body202, expectUnauth) in scenarios) {
             val unauthCalled = AtomicBoolean(false)
+            val job = body202.getString("jobId")
+            val store = CarHelperStore(File(tmp.root, job))
+            val polled = AtomicBoolean(false)
             ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { server ->
                 val serving = AtomicBoolean(true)
                 val worker = thread {
@@ -319,11 +379,21 @@ class StageThreeRegressionTest {
                                         .put("serverIdentity", goodIdentity)
                                         .put("capabilities", JSONObject().put("asyncInstall", true))
                                 )
-                                "/api/v1/install/jobs/job_nullitem" -> Triple(200, goodIdentity,
-                                    JSONObject().put("jobId", "job_nullitem").put("status", "SUCCEEDED")
+                                "/api/v1/install/jobs/$job" -> {
+                                    polled.set(true)
+                                    val reply = JSONObject().put("jobId", job).put("status", "SUCCEEDED")
                                         .put("sha256", sha).put("bytesReceived", apkBytes.size)
-                                        .put("permissionReport", JSONObject().put("items", org.json.JSONArray("[null]"))))
-                                else -> Triple(202, respIdHeader, body202)
+                                        .put("ok", job != "job_badok").put("exitCode", if (job == "job_killed") 137 else 0)
+                                        .put("cleanedUp", true)
+                                    if (job == "job_wrongtype") reply.put("exitCode", "0")
+                                    if (job == "job_nullitem") reply.put("permissionReport",
+                                        JSONObject().put("items", org.json.JSONArray("[null]")))
+                                    Triple(if (job == "job_http201") 201 else 200, goodIdentity, reply)
+                                }
+                                else -> {
+                                    if (job == "job_revoked") store.clear()
+                                    Triple(202, respIdHeader, body202)
+                                }
                             }
                             val payload = payloadObj.toString().toByteArray(Charsets.UTF_8)
                             s.getOutputStream().write(
@@ -337,7 +407,7 @@ class StageThreeRegressionTest {
                     }
                 }
                 try {
-                    val pairing = CarHelperPairing("127.0.0.1", server.localPort, "a".repeat(64), "phone", 1L, carId)
+                    val pairing = store.save(CarHelperPairing("127.0.0.1", server.localPort, "a".repeat(64), "phone", 1L, carId))
                     val engine = CarInstallerEngine(
                         openApkStream = { ByteArrayInputStream(apkBytes) },
                         adbFactory = { _, _, _ -> error("unused") },
@@ -365,6 +435,7 @@ class StageThreeRegressionTest {
                     assertEquals("HTTP 202 后异常必须保持 UNCERTAIN，绝不可误报为未进入安装", InstallOutcome.UNCERTAIN, result.outcome)
                     assertTrue("HTTP 202 后必须标记 installInvoked=true", result.installInvoked)
                     assertEquals(expectUnauth, unauthCalled.get())
+                    assertEquals(job, job !in setOf("job_revoked", "job_202mismatch", "job_202badsha", "job_202badstat"), polled.get())
                 } finally {
                     serving.set(false)
                     server.close()

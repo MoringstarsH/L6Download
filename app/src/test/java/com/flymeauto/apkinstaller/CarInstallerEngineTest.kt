@@ -459,7 +459,8 @@ class CarInstallerEngineTest {
 
     @Test
     fun test10_pmInstallVerdicts_andCleanupFailureReportedSeparately() {
-        // 非零退出码带 Success 字样 -> 必须判为 FAILED
+        assertEquals(InstallOutcome.UNCERTAIN, CarInstallerEngine.evaluatePmInstallResult(ShellResult(137, "Killed")))
+        // 明确 Failure 终态优先
         assertEquals(
             InstallOutcome.FAILED,
             CarInstallerEngine.evaluatePmInstallResult(ShellResult(1, "Success? Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]"))

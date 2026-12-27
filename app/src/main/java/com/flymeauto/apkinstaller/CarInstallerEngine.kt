@@ -912,7 +912,7 @@ class CarInstallerEngine internal constructor(
         }
         when (verdict) {
             InstallOutcome.SUCCESS -> log("[结果] ✅ 安装成功（退出码 0 且车机明确返回 Success）。")
-            InstallOutcome.UNCERTAIN -> log("[结果] ⚠️ 安装结果未确认（退出码为 0，但未检测到明确的 Success/Failure 响应，请在车机端核实）。")
+            InstallOutcome.UNCERTAIN -> log("[结果] ⚠️ 安装结果未确认（退出码为 ${installRes.exitCode}，未获得一致的 Success/Failure 响应，请在车机端核实）。")
             InstallOutcome.FAILED -> log("[结果] ❌ $failExplanation")
             InstallOutcome.CANCELLED -> log("[结果] 任务已取消。")
         }
@@ -1118,18 +1118,13 @@ class CarInstallerEngine internal constructor(
             return matches.first()
         }
 
-        /**
-         * 结合退出码与 pm 明确输出判定安装结果：
-         * - 退出码非 0 或包含 Failure -> FAILED（即使输出中混有 Success 字样）；
-         * - 退出码 0 且包含独立 Success 响应且不含 Failure -> SUCCESS；
-         * - 退出码 0 但缺乏明确 Success/Failure 响应 -> UNCERTAIN。
-         */
+        // 已派发后仅明确的包管理器终态能确定成功或失败。
         fun evaluatePmInstallResult(res: ShellResult): InstallOutcome {
-            val hasFailure = Regex("""(?im)(^|\s)Failure\b""").containsMatchIn(res.output)
+            val hasFailure = Regex("""(?im)(^|\s)Failure\s*\[[^\r\n]+]\s*$""").containsMatchIn(res.output)
             val hasSuccess = Regex("""(?im)^\s*Success\s*$""").containsMatchIn(res.output)
             return when {
-                res.exitCode != 0 || hasFailure -> InstallOutcome.FAILED
-                hasSuccess -> InstallOutcome.SUCCESS
+                hasFailure -> InstallOutcome.FAILED
+                res.exitCode == 0 && hasSuccess -> InstallOutcome.SUCCESS
                 else -> InstallOutcome.UNCERTAIN
             }
         }

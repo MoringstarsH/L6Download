@@ -14,7 +14,9 @@ data class CarHelperPairing(
     val deviceId: String,
     val pairedAtMs: Long,
     val carAndroidId: String = "",
-    val serverIdentity: String = computeServerIdentity(carAndroidId)
+    val serverIdentity: String = computeServerIdentity(carAndroidId),
+    internal val credentialPath: String? = null,
+    internal val credentialEpoch: Long = 0L
 ) {
     /**
      * 严格校验当前配对凭证是否绑定到目标车机的地址与端口，防止切车或切端口时误发旧 Bearer Token。
@@ -79,10 +81,18 @@ class CarHelperStore internal constructor(
 
     private val pathKey = file.canonicalPath
 
+    private fun bind(pairing: CarHelperPairing) = pairing.copy(
+        credentialPath = pathKey, credentialEpoch = epochs[pathKey] ?: 0L
+    )
+
+    private fun advanceEpoch() {
+        epochs[pathKey] = (epochs[pathKey] ?: 0L) + 1
+    }
+
     fun isClearBlocked(): Boolean = pathKey in blockedPaths
 
     fun load(): CarHelperPairing? = synchronized(blockedPaths) {
-        if (isClearBlocked()) null else readFromDisk()
+        if (isClearBlocked()) null else readFromDisk()?.let(::bind)
     }
 
     private fun readFromDisk(): CarHelperPairing? {
@@ -112,7 +122,7 @@ class CarHelperStore internal constructor(
     }
 
     @Throws(IOException::class)
-    fun save(pairing: CarHelperPairing): Unit = synchronized(blockedPaths) {
+    fun save(pairing: CarHelperPairing): CarHelperPairing = synchronized(blockedPaths) {
         val parent = file.parentFile
         if (parent != null && !parent.exists() && !parent.mkdirs()) {
             throw IOException("无法创建配对凭证目录: ${parent.absolutePath}")
@@ -152,11 +162,13 @@ class CarHelperStore internal constructor(
                 stream.fd.sync()
             }
             if (!renamer(tmpFile, file)) throw IOException("原子替换配对凭证失败，旧凭证未更改")
+            advanceEpoch()
             AdbIdentityStore.restrictPermissions(file)
             if (tmpFile.exists() || !file.isFile || readFromDisk() != expected) {
                 throw IOException("配对凭证替换后回读校验失败")
             }
             blockedPaths.remove(pathKey)
+            bind(expected)
         } catch (e: IOException) {
             val cleanupFailure = deleteTemporaryOrDescribe(tmpFile)
             if (cleanupFailure != null) {
@@ -186,6 +198,7 @@ class CarHelperStore internal constructor(
 
     @Throws(IOException::class)
     fun clear(): Unit = synchronized(blockedPaths) {
+        advanceEpoch()
         if (!file.exists()) {
             blockedPaths.remove(pathKey)
             return
@@ -204,6 +217,19 @@ class CarHelperStore internal constructor(
 
     companion object {
         private val blockedPaths = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        private val epochs = mutableMapOf<String, Long>()
+
+        internal fun authorize(pairing: CarHelperPairing, writeHeader: (String) -> Unit) {
+            synchronized(blockedPaths) {
+                // The initial pairing probe uses a new token before it is persisted.
+                val path = pairing.credentialPath
+                if (path != null && (path in blockedPaths || pairing.credentialEpoch != (epochs[path] ?: 0L))) {
+                    throw java.net.ProtocolException("配对凭证已清除、封锁或替换，已停止发送")
+                }
+                writeHeader(pairing.token)
+            }
+        }
+
         const val FILE_NAME = "car_helper_auth.json"
         const val DEFAULT_PORT = 18623
     }
