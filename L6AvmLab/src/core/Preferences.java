@@ -19,7 +19,7 @@ final class Preferences {
         int f=number(m,"preset",0,140,0);
         out.put("preset",f==105||f==130||f==140?f:0);
         out.put("threshold",number(m,"threshold",10,30,15));
-        out.put("mode",number(m,"mode",0,2,Boolean.FALSE.equals(m.get("guides"))?0:1));
+        out.put("mode",number(m,"mode",0,2,Boolean.FALSE.equals(m.get("guides"))?0:m.containsKey("guides")?1:2));
         for(String key:new String[]{"flip","balance","gear","speed","park"}){
             Object v=m.get(key);
             out.put(key,v instanceof Boolean?v:!key.equals("park"));

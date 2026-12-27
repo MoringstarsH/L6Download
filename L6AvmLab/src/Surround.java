@@ -14,9 +14,34 @@ public class Surround extends Activity {
     Controls ui;
     Engine current;
     MockVehicleSignalProvider mock;
-    void signal(){
-        state.vehicle=mock==null?VehicleState.unavailable():mock.read(SystemClock.elapsedRealtime());
-        ui.refresh();
+    final VehicleSignalProvider hardware=new HardwareVehicleSignalProviderStub();
+    final VehicleLinkageController link=new VehicleLinkageController();
+    final Runnable poll=()->signal(false);
+    void signal(){signal(true);}
+    void signal(boolean changed){
+        h.removeCallbacks(poll);
+        long now=SystemClock.elapsedRealtime();
+        VehicleSignalProvider source=mock==null?hardware:mock;
+        state.vehicle=HardwareVehicleSignalProviderStub.fresh(source.read(now),now);
+        boolean was=link.standby;
+        link.update(state.vehicle,now,state.prefs.getBoolean("gear",true),
+            state.prefs.getBoolean("speed",true),state.prefs.getInt("threshold",15),
+            state.prefs.getBoolean("park",false));
+        if(link.view>=0)ui.direction(link.view);
+        if(was!=link.standby){
+            if(link.standby){
+                request++;stop();
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                status("已待机","摄像头已释放");
+            }else connect();
+        }
+        if(ui.title!=null&&(changed||was!=link.standby))ui.refresh();
+        if(foreground&&mock!=null)h.postDelayed(poll,200);
+    }
+    void manual(){
+        boolean wake=link.standby;
+        link.manual();
+        if(wake){ui.refresh();connect();}
     }
     State state;
     boolean foreground,waiting,asked;
@@ -40,10 +65,12 @@ public class Surround extends Activity {
             c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
             c.hide(WindowInsets.Type.systemBars());
         }
-        connect();
+        signal();
+        if(!link.standby&&current==null)connect();
     }
     void connect(){
-        if(!foreground||waiting)return;
+        if(!foreground||waiting||link.standby)return;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         int token=++request;
         cameras.post(()->{
             boolean available=CameraRig.available(this);
@@ -88,7 +115,7 @@ public class Surround extends Activity {
         }
     }
     protected void onPause(){
-        foreground=false;request++;
+        foreground=false;request++;h.removeCallbacks(poll);
         stop();
         super.onPause();
     }

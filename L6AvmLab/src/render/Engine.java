@@ -42,6 +42,7 @@ final class Engine implements GLSurfaceView.Renderer {
   final double[] ground=new double[2];
   double curvature,cachedAngle=Double.NaN;
   int color;
+  boolean clipped;
   void point(FloatBuffer b,int id,boolean bird,boolean mirror,double lateral,double dist,double alpha){
    path.point(curvature,id==3,lateral*.001,dist*.001,ground);
    double x=2600+ground[0]*1000,y=id==2?1640-ground[1]*1000:6310+ground[1]*1000;
@@ -49,7 +50,8 @@ final class Engine implements GLSurfaceView.Renderer {
    if(!bird){
     double[] r=rot[id],t=trans[id];
     double X=r[0]*x+r[1]*y+t[0],Y=r[3]*x+r[4]*y+t[1],Z=r[6]*x+r[7]*y+t[2];
-    if(!projection.screen(X,Y,Z,xy)){alpha=0;xy[0]=xy[1]=.5;}
+    if(!projection.screen(X,Y,Z,xy)||!Double.isFinite(xy[0]+xy[1])||
+       Math.abs(xy[0])>8||Math.abs(xy[1])>8){clipped=true;return;}
     u=xy[0]; v=xy[1];
    }
    double fade=bird?1:Math.min(1,Math.max(0,(4500-dist)/2600));
@@ -57,9 +59,11 @@ final class Engine implements GLSurfaceView.Renderer {
   }
   void strip(FloatBuffer b,int id,boolean bird,boolean mirror,double x1,double x2,double near,double far,double opacity){
    for(double d=near;d<far;d+=90){
+    int start=b.position();clipped=false;
     double e=Math.min(d+90,far);
     point(b,id,bird,mirror,x1,d,opacity);point(b,id,bird,mirror,x2,d,opacity);point(b,id,bird,mirror,x2,e,opacity);
     point(b,id,bird,mirror,x1,d,opacity);point(b,id,bird,mirror,x2,e,opacity);point(b,id,bird,mirror,x1,e,opacity);
+    if(clipped)b.position(start);
    }
   }
   FloatBuffer lines(int id,boolean bird,boolean mirror){
@@ -155,12 +159,14 @@ final class Engine implements GLSurfaceView.Renderer {
     fps+="  "+Math.round(counts.getAndSet(i,0)*1000f/Math.max(1,now-lastTick));
    }
    lastTick=now;
-   String issue="";
+   String issue="";int exhausted=0;
    if(live)for(int i=0;i<4;i++){
     CameraHealth slot=rig.health[i];
+    if(slot.exhausted)exhausted++;
     if(slot.status!=CameraHealth.Status.STREAMING)
      issue+=Controls.DIRECTIONS[i]+(slot.exhausted?" 暂停 ":" 重连中 ");
    }
+   if(exhausted==4){fail("四路均不可用");return;}
    host.status(live?(issue.isEmpty()?"四路实时":issue):"离线样片 · 非实时",
       live?"左 / 右 / 前 / 后   "+fps+" FPS":"静态样片 · 无相机帧率");
    h.postDelayed(this::tick,1000);
@@ -219,7 +225,13 @@ final class Engine implements GLSurfaceView.Renderer {
     int mask=0;
     for(int i=0;i<4;i++){
      if(dirty[i].getAndSet(false)){
-      st[i].updateTexImage();st[i].getTransformMatrix(mat[i]);seen.set(i,SystemClock.elapsedRealtime());counts.incrementAndGet(i);
+      try{
+       st[i].updateTexImage();st[i].getTransformMatrix(mat[i]);
+       seen.set(i,SystemClock.elapsedRealtime());counts.incrementAndGet(i);
+      }catch(RuntimeException x){
+       if(!live)throw x;
+       seen.set(i,0);rig.textureFailed(i);
+      }
      }
      if(seen.get(i)>0&&rig.health[i].status!=CameraHealth.Status.STALE)mask|=1<<i;
     }
@@ -252,7 +264,7 @@ final class Engine implements GLSurfaceView.Renderer {
     glEnable(GL_SCISSOR_TEST);glScissor(side+1,0,mid-2,lower);
     for(int i=0;i<4;i++)if((mask&(1<<i))!=0)draw(i,mesh[i],(w-mw)/2,(lower-mh)/2,mw,mh);
     if(mask==15)seams.draw(frame.balance);
-    if(show)overlay(marks[1],(w-mw)/2,(lower-mh)/2,mw,mh);
+    if(show&&(mask&(1<<id))!=0)overlay(marks[1],(w-mw)/2,(lower-mh)/2,mw,mh);
     glDisable(GL_SCISSOR_TEST);
     if(glGetError()!=GL_NO_ERROR)fail("GPU 绘制失败");
    }catch(Exception ex){fail(ex.toString());}

@@ -64,6 +64,10 @@ final class CameraRig {
     private void advance(int i){
         if(next==i && ++next<4)h.post(()->open(i+1));
     }
+    void textureFailed(int i){
+        int token=health[i].epoch;
+        h.post(()->fail(i,token));
+    }
     private void fail(int i,int token){
         if(!valid(i,token))return;
         long delay=health[i].failed();

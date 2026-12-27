@@ -58,8 +58,40 @@ final class SystemTest {
             }
         }
     }
+    static void linkage(){
+        MockVehicleSignalProvider p=new MockVehicleSignalProvider();
+        VehicleLinkageController link=new VehicleLinkageController();
+        link.update(p.read(0),0,true,true,15,false);check(!link.standby);
+        p.gear=VehicleState.Gear.R;
+        link.update(p.read(5),5,true,true,15,false);check(link.view==3);
+        link.manual();link.update(p.read(6),6,true,true,15,false);check(link.view==-1);
+        p.gear=VehicleState.Gear.D;
+        link.update(p.read(8),8,true,true,15,false);check(link.view==2);
+        p.speed=16;
+        link.update(p.read(10),10,true,true,15,false);
+        link.update(p.read(1509),1509,true,true,15,false);check(!link.standby);
+        link.update(p.read(1510),1510,true,true,15,false);check(link.standby);
+        link.manual();link.update(p.read(1600),1600,true,true,15,false);check(!link.standby);
+        p.speed=15;link.update(p.read(1700),1700,true,true,15,false);
+        p.speed=17;link.update(p.read(1800),1800,true,true,15,false);
+        link.update(p.read(3500),3500,true,true,15,false);check(link.standby);
+        p.speed=12;link.update(p.read(3600),3600,true,true,15,false);check(!link.standby);
+        p.gear=VehicleState.Gear.P;
+        link.update(p.read(4000),4000,true,true,15,true);
+        link.update(p.read(6999),6999,true,true,15,true);check(!link.standby);
+        link.update(p.read(7000),7000,true,true,15,true);check(link.standby);
+        link.update(p.read(7000),8200,true,true,15,true);check(!link.standby);
+        p.gear=VehicleState.Gear.R;p.speed=30;
+        link.update(p.read(8300),8300,false,false,15,true);
+        link.update(p.read(12500),12500,false,false,15,true);check(link.view==-1&&!link.standby);
+        VehicleState s=p.read(1);int[] radar=s.radarCm();radar[0]=29;check(s.radar(0)==180);
+        check(Radar.nearest(VehicleState.unavailable())==-1);
+        int[] levels={-1,-1,3,3,2,2,1,1,0,0,-1};
+        int index=0;
+        for(int cm:new int[]{-1,0,1,40,41,70,71,120,121,500,501})check(Radar.level(cm)==levels[index++]);
+    }
     public static void main(String[] args){
-        preferences();cameras();pinch();trajectory();
+        preferences();cameras();pinch();trajectory();linkage();
         System.out.println("PASS "+checks+" system checks");
     }
 }

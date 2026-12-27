@@ -6,7 +6,8 @@ final class CameraHealth {
     volatile Status status;
     volatile boolean exhausted;
     long deadline,stableSince;
-    int retries,epoch;
+    int retries;
+    volatile int epoch;
     CameraHealth(boolean live){status=live?Status.CONNECTING:Status.SAMPLE_MODE;}
     int start(long now){
         status=retries==0?Status.CONNECTING:Status.RECOVERING;
