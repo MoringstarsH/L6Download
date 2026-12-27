@@ -11,15 +11,18 @@ final class TuningGesture implements View.OnTouchListener {
 
     TuningGesture(Controls controls){this.controls=controls;}
     public boolean onTouch(View v,MotionEvent e){
+        int w=v.getWidth(), h=v.getHeight();
+        if(w<=0||h<=0)return false;
         int n=e.getPointerCount(), action=e.getActionMasked();
-        if(action==MotionEvent.ACTION_DOWN && e.getY()>v.getHeight()*.54)return false;
+        if(action==MotionEvent.ACTION_DOWN && e.getY()>h*.54)return false;
         if(!controls.tuning){
             if(action==MotionEvent.ACTION_DOWN){x=e.getX();y=e.getY();fingers=1;}
-            if(n>1)fingers=0;
+            if(n>1||action==MotionEvent.ACTION_CANCEL)fingers=0;
             if(action==MotionEvent.ACTION_UP && fingers==1){
                 float dx=e.getX()-x,dy=e.getY()-y;
                 if(Math.max(Math.abs(dx),Math.abs(dy))>controls.unit*.65f && Math.abs(dx)!=Math.abs(dy))
                     controls.select(Math.abs(dx)>Math.abs(dy)?(dx>0?0:1):(dy>0?2:3));
+                fingers=0;
             }
             return true;
         }
@@ -32,8 +35,8 @@ final class TuningGesture implements View.OnTouchListener {
             fingers=n; x=e.getX(); y=e.getY(); span=distance;
             start=controls.profile();
         }else if(n==1){
-            controls.update(start.with(YAW,start.get(YAW)+Math.round((e.getX()-x)*80/v.getWidth()))
-                    .with(PITCH,start.get(PITCH)+Math.round((y-e.getY())*180/v.getHeight())));
+            controls.update(start.with(YAW,start.get(YAW)+Math.round((e.getX()-x)*80/w))
+                    .with(PITCH,start.get(PITCH)+Math.round((y-e.getY())*180/h)));
         }else if(n==2&&span>1){
             controls.update(start.with(FOV,Preferences.pinch(start.get(FOV),span,distance)));
         }

@@ -18,6 +18,35 @@ final class SystemTest {
         check(x.get("2/1").equals(100));check(x.get("3/0").equals(143));
         check(x.get("preset").equals(0));check(Preferences.clean(x).equals(x));
         x.put("schema",999);check(Preferences.clean(x).get("3/0").equals(130));
+        // Corrupted / null / wrong-type preferences and legacy migration
+        Map<String,Object> fromNull=Preferences.clean(null);
+        check(fromNull.get("schema").equals(Preferences.VERSION));
+        check(fromNull.get("mode").equals(2));
+        check(fromNull.get("park").equals(false));
+        Map<String,Object> legacyOff=new HashMap<>();legacyOff.put("guides",false);
+        check(Preferences.clean(legacyOff).get("mode").equals(0));
+        Map<String,Object> legacyOn=new HashMap<>();legacyOn.put("guides",true);
+        check(Preferences.clean(legacyOn).get("mode").equals(1));
+        Map<String,Object> corrupt=new HashMap<>();
+        corrupt.put("schema","bad");corrupt.put("last",null);corrupt.put("speed",123L);
+        corrupt.put("0/0",Double.NaN);corrupt.put("1/2",999);corrupt.put("2/6",-999);
+        corrupt.put("unknown",Collections.singleton("junk"));
+        Map<String,Object> cleaned=Preferences.clean(corrupt);
+        check(!cleaned.containsKey("unknown"));
+        check(cleaned.get("schema").equals(Preferences.VERSION));
+        check(cleaned.get("last").equals(3));
+        check(cleaned.get("speed").equals(true));
+        check(cleaned.get("0/0").equals(130));
+        check(cleaned.get("1/2").equals(0));
+        check(cleaned.get("2/6").equals(0));
+        // All 4 cameras x 7 axes extremes stay within declared bounds
+        Map<String,Object> bounds=new HashMap<>();
+        for(int i=0;i<4;i++)for(int a=0;a<7;a++){
+            bounds.put(i+"/"+a,CameraTuningProfile.min(a)+((i+a)%2==0?-1:CameraTuningProfile.range(a)+1));
+        }
+        Map<String,Object> bounded=Preferences.clean(bounds);
+        CameraTuningProfile def=CameraTuningProfile.defaults();
+        for(int i=0;i<4;i++)for(int a=0;a<7;a++)check(bounded.get(i+"/"+a).equals(def.get(a)));
     }
     static void cameras(){
         CameraHealth[] c=new CameraHealth[4];
@@ -32,6 +61,19 @@ final class SystemTest {
         for(int n=1;n<=4;n++){check(c[2].failed()==(500L<<n));c[2].start(2500+n);}
         check(c[2].failed()==-1);check(c[2].epoch!=token);
         check(new CameraHealth(false).status==CameraHealth.Status.SAMPLE_MODE);
+        // Stability >= 5000ms resets exponential backoff retry budget
+        CameraHealth recover=new CameraHealth(true);
+        recover.start(100);
+        check(recover.failed()==500);
+        recover.start(700);
+        check(recover.failed()==1000);
+        // Late frame while STALE must be ignored
+        recover.frame(800);check(recover.status==CameraHealth.Status.STALE);
+        recover.start(2000);
+        recover.frame(2050);check(recover.status==CameraHealth.Status.STREAMING);
+        recover.frame(7049);check(recover.retries==2);
+        recover.frame(7050);check(recover.retries==0);
+        check(recover.failed()==500);check(!recover.exhausted);
     }
     static void pinch(){
         int prior=151;
@@ -40,6 +82,14 @@ final class SystemTest {
             check(f>=80&&f<=150&&f<=prior);prior=f;
         }
         check(Preferences.pinch(130,100,Float.NaN)==130);
+        check(Preferences.pinch(130,Float.POSITIVE_INFINITY,100)==130);
+        check(Preferences.pinch(130,100,Float.NEGATIVE_INFINITY)==130);
+        check(Preferences.pinch(130,0,50)==130);
+        check(Preferences.pinch(130,1,50)==130);
+        check(Preferences.pinch(130,100,0)==130);
+        check(Preferences.pinch(130,100,-10)==130);
+        check(Preferences.pinch(130,100,1)==150);
+        check(Preferences.pinch(130,100,10000)==80);
         check(Preferences.pinch(130,100,130)==100);
     }
     static void trajectory(){
@@ -89,6 +139,19 @@ final class SystemTest {
         int[] levels={-1,-1,3,3,2,2,1,1,0,0,-1};
         int index=0;
         for(int cm:new int[]{-1,0,1,40,41,70,71,120,121,500,501})check(Radar.level(cm)==levels[index++]);
+        // Hardware freshness, defensive VehicleState bounds, and rapid transitions
+        VehicleState hw=new VehicleState(VehicleState.Gear.R,5.5,720,new int[]{0,35,501,-2},VehicleState.Source.HARDWARE,1000);
+        check(hw.source==VehicleState.Source.HARDWARE&&hw.steeringAngleDeg==540);
+        check(hw.radar(0)==-1&&hw.radar(1)==35&&hw.radar(2)==-1&&hw.radar(3)==-1&&hw.radar(7)==-1);
+        check(HardwareVehicleSignalProviderStub.fresh(hw,2000).source==VehicleState.Source.HARDWARE);
+        check(HardwareVehicleSignalProviderStub.fresh(hw,2001).source==VehicleState.Source.UNAVAILABLE);
+        check(HardwareVehicleSignalProviderStub.fresh(hw,999).source==VehicleState.Source.UNAVAILABLE);
+        check(HardwareVehicleSignalProviderStub.fresh(null,1000).source==VehicleState.Source.UNAVAILABLE);
+        check(new HardwareVehicleSignalProviderStub().read(1000).source==VehicleState.Source.UNAVAILABLE);
+        check(new VehicleState(VehicleState.Gear.D,-1,0,null,VehicleState.Source.HARDWARE,100).source==VehicleState.Source.UNAVAILABLE);
+        check(new VehicleState(VehicleState.Gear.D,301,0,null,VehicleState.Source.HARDWARE,100).source==VehicleState.Source.UNAVAILABLE);
+        check(new VehicleState(VehicleState.Gear.D,Double.NaN,0,null,VehicleState.Source.HARDWARE,100).source==VehicleState.Source.UNAVAILABLE);
+        check(new VehicleState(VehicleState.Gear.D,10,Double.POSITIVE_INFINITY,null,VehicleState.Source.HARDWARE,100).source==VehicleState.Source.UNAVAILABLE);
     }
     public static void main(String[] args){
         preferences();cameras();pinch();trajectory();linkage();

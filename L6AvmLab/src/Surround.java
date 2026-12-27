@@ -43,6 +43,11 @@ public class Surround extends Activity {
         link.manual();
         if(wake){ui.refresh();connect();}
     }
+    void reconnect(){
+        asked=false;
+        if(link.standby)manual();
+        else connect();
+    }
     State state;
     boolean foreground,waiting,asked;
 
@@ -74,7 +79,7 @@ public class Surround extends Activity {
         int token=++request;
         cameras.post(()->{
             boolean available=CameraRig.available(this);
-            h.post(()->{if(token==request&&foreground)ready(available);});
+            h.post(()->{if(token==request&&foreground&&!link.standby&&!waiting)ready(available);});
         });
     }
     void ready(boolean available){
@@ -97,6 +102,7 @@ public class Surround extends Activity {
         current.tick();
     }
     void failure(String reason){
+        if(current==null)return;
         boolean fallback=current.live;
         stop();
         if(fallback)start(false);
@@ -108,10 +114,10 @@ public class Surround extends Activity {
         current=null;
         if(e!=null){
             e.dead=true;
-            e.rig.close();
+            h.removeCallbacks(e.ticker);
             e.view.onPause();
             stage.removeView(e.view);
-            e.release();
+            e.rig.close(e::release);
         }
     }
     protected void onPause(){
@@ -120,6 +126,8 @@ public class Surround extends Activity {
         super.onPause();
     }
     protected void onDestroy(){
+        h.removeCallbacksAndMessages(null);
+        stop();
         cameraThread.quitSafely();
         super.onDestroy();
     }

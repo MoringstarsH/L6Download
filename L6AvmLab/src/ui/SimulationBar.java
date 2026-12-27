@@ -24,8 +24,8 @@ final class SimulationBar extends LinearLayout {
         for(int i=0;i<4;i++){
             int n=i;
             VehicleState.Gear g=VehicleState.Gear.values()[i];
-            gears[i]=ui.button(g.name(),()->{source.gear=g;publish();});
-            scenes[i]=ui.button(names[i],()->{source.scene=n;publish();});
+            gears[i]=ui.panelButton(g.name(),()->{source.gear=g;publish();});
+            scenes[i]=ui.panelButton(names[i],()->{source.scene=n;publish();});
             ui.cell(gear,gears[i],1);
             scenes[i].setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,ui.unit*.245f);
             ui.cell(scene,scenes[i],1);
@@ -34,8 +34,8 @@ final class SimulationBar extends LinearLayout {
     }
     void paint(){
         for(int i=0;i<4;i++){
-            ui.highlight(gears[i],source.gear.ordinal()==i);
-            ui.highlight(scenes[i],source.scene==i);
+            ui.highlight(gears[i],source.gear.ordinal()==i,Controls.CARD);
+            ui.highlight(scenes[i],source.scene==i,Controls.CARD);
         }
     }
     void publish(){paint();ui.host.signal();}

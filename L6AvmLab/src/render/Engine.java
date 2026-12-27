@@ -25,7 +25,10 @@ final class Engine implements GLSurfaceView.Renderer {
   Seams seams;
   ProjectionMath projection;
   CameraTuningProfile previous;
-  final double[] xy=new double[2];
+  static final int[] SIGNS={-1,1}, TRACK_X={690,910}, MARK_D={500,1000,2000};
+  final double[] xy=new double[2], ray=new double[3];
+  final Object surfaceLock=new Object();
+  final Runnable ticker=this::tick;
   boolean live;volatile boolean dead;long begin=SystemClock.elapsedRealtime(),lastTick=begin;
   Surface[] surfaces=new Surface[4];SurfaceTexture[] st=new SurfaceTexture[4];
   AtomicBoolean[] dirty=new AtomicBoolean[4]; AtomicLongArray seen=new AtomicLongArray(4);
@@ -71,17 +74,17 @@ final class Engine implements GLSurfaceView.Renderer {
    if(b==null)b=ByteBuffer.allocateDirect(110000).order(ByteOrder.nativeOrder()).asFloatBuffer();
    b.clear();
    double dynamic=curvature;
-   for(int sign:new int[]{-1,1}){
+   for(int sign:SIGNS){
     curvature=dynamic;color=0;
     double near=bird?0:(id==2?260:440),far=bird?2200:4500;
     strip(b,id,bird,mirror,690*sign,910*sign,near,far,.32);
-    for(int x:new int[]{690,910}){
+    for(int x:TRACK_X){
      double half=bird?19:14;
      strip(b,id,bird,mirror,(x-half)*sign,(x+half)*sign,near,far,.93);
     }
     curvature=0;
     if(dynamic!=0)strip(b,id,bird,mirror,790*sign,822*sign,near,far,.52);
-    for(int d:new int[]{500,1000,2000}){
+    for(int d:MARK_D){
      color=d==500?2:d==1000?1:0;
      strip(b,id,bird,mirror,525*sign,940*sign,d,d+42,.97);
     }
@@ -102,7 +105,6 @@ final class Engine implements GLSurfaceView.Renderer {
    int nx=80,ny=60;
 
    double ratio=(double)width/high;
-   double[] ray=new double[3];
    for(int y=0;y<=ny;y++)for(int x=0;x<=nx;x++){
     double u=(double)x/nx,v=(double)y/ny;
     double X,Y,Z;
@@ -145,36 +147,53 @@ final class Engine implements GLSurfaceView.Renderer {
    view.setEGLContextClientVersion(2);
    view.setRenderer(this);view.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
   }
-  void fail(String why){h.post(()->{if(host.current==this)host.failure(why);});}
-  void release(){for(int i=0;i<4;i++){if(surfaces[i]!=null)surfaces[i].release();if(st[i]!=null)st[i].release();}}
+  void fail(String why){h.post(()->{if(!dead&&host.current==this)host.failure(why);});}
+  void release(){
+   synchronized(surfaceLock){
+    for(int i=0;i<4;i++){
+     if(st[i]!=null){
+      try{st[i].setOnFrameAvailableListener(null);}catch(RuntimeException ignored){}
+     }
+     if(surfaces[i]!=null){
+      try{surfaces[i].release();}catch(RuntimeException ignored){}
+      surfaces[i]=null;
+     }
+     if(st[i]!=null){
+      try{st[i].release();}catch(RuntimeException ignored){}
+      st[i]=null;
+     }
+    }
+   }
+  }
   void tick(){
-   if(host.current!=this)return;
+   if(dead||host.current!=this)return;
    long now=SystemClock.elapsedRealtime(),elapsed=now-begin;
 
-   String fps="";boolean ready=true;
+   StringBuilder fps=new StringBuilder(32);
+   long span=Math.max(1,now-lastTick);
    for(int i=0;i<4;i++){
     long t=seen.get(i);
-    if(t==0)ready=false;
     if(!live&&t==0&&elapsed>9000){fail("ID "+i+" 无帧或断流，已停止全部预览");return;}
-    fps+="  "+Math.round(counts.getAndSet(i,0)*1000f/Math.max(1,now-lastTick));
+    fps.append("  ").append(Math.round(counts.getAndSet(i,0)*1000f/span));
    }
    lastTick=now;
-   String issue="";int exhausted=0;
+   StringBuilder issue=new StringBuilder();int exhausted=0;
    if(live)for(int i=0;i<4;i++){
     CameraHealth slot=rig.health[i];
     if(slot.exhausted)exhausted++;
     if(slot.status!=CameraHealth.Status.STREAMING)
-     issue+=Controls.DIRECTIONS[i]+(slot.exhausted?" 暂停 ":" 重连中 ");
+     issue.append(Controls.DIRECTIONS[i]).append(slot.exhausted?" 暂停 ":" 重连中 ");
    }
    if(exhausted==4){fail("四路均不可用");return;}
-   host.status(live?(issue.isEmpty()?"四路实时":issue):"离线样片 · 非实时",
+   host.status(live?(issue.length()==0?"四路实时":issue.toString().trim()):"离线样片 · 非实时",
       live?"左 / 右 / 前 / 后   "+fps+" FPS":"静态样片 · 无相机帧率");
-   h.postDelayed(this::tick,1000);
+   h.postDelayed(ticker,1000);
   }
   int shader(int type,String src){
    int n=glCreateShader(type);glShaderSource(n,src);glCompileShader(n);int[] ok={0};glGetShaderiv(n,GL_COMPILE_STATUS,ok,0);if(ok[0]==0)throw new RuntimeException(glGetShaderInfoLog(n));return n;
   }
   public void onSurfaceCreated(GL10 unused,EGLConfig cfg){
+   if(dead)return;
    try{
     if(initialized){fail("图形环境已重置，请重新开始");return;}initialized=true;
     program=glCreateProgram();
@@ -202,15 +221,27 @@ final class Engine implements GLSurfaceView.Renderer {
      }
      int t=GL_TEXTURE_EXTERNAL_OES;glBindTexture(t,tex[i]);glTexParameteri(t,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(t,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
      glTexParameteri(t,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(t,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
-     dirty[i]=new AtomicBoolean();st[i]=new SurfaceTexture(tex[i]);st[i].setDefaultBufferSize(1280,800);
-     st[i].setOnFrameAvailableListener(s->{if(!dead){dirty[i].set(true);view.requestRender();}},h);
-     surfaces[i]=new Surface(st[i]);
+     dirty[i]=new AtomicBoolean();
+     SurfaceTexture texture=new SurfaceTexture(tex[i]);texture.setDefaultBufferSize(1280,800);
+     texture.setOnFrameAvailableListener(s->{if(!dead){dirty[i].set(true);view.requestRender();}},h);
+     Surface surface=new Surface(texture);
+     synchronized(surfaceLock){
+      if(dead){
+       texture.setOnFrameAvailableListener(null);
+       surface.release();texture.release();
+       return;
+      }
+      st[i]=texture;surfaces[i]=surface;
+     }
      if(!live)try(InputStream file=host.getAssets().open(names[i]+".jpg")){
-      Bitmap bmp=BitmapFactory.decodeStream(file);Canvas c=surfaces[i].lockCanvas(null);c.drawBitmap(bmp,null,new Rect(0,0,1280,800),null);surfaces[i].unlockCanvasAndPost(c);bmp.recycle();
+      Bitmap bmp=BitmapFactory.decodeStream(file);
+      if(bmp!=null)try{
+       Canvas c=surface.lockCanvas(null);c.drawBitmap(bmp,null,new Rect(0,0,1280,800),null);surface.unlockCanvasAndPost(c);
+      }finally{bmp.recycle();}
      }
     }
     seams=new Seams(this);
-    if(live)rig.start();
+    if(live&&!dead)rig.start();
    }catch(Exception x){fail(x.toString());}
   }
   public void onSurfaceChanged(GL10 g,int x,int y){w=x;height=y;key=-1;}
@@ -220,7 +251,7 @@ final class Engine implements GLSurfaceView.Renderer {
   }
   public void onDrawFrame(GL10 g){
    glClearColor(.035f,.07f,.11f,1);glClear(GL_COLOR_BUFFER_BIT);
-   if(dead||surfaces[3]==null)return;
+   if(dead||w<=0||height<=0||surfaces[3]==null||st[3]==null)return;
    try{
     int mask=0;
     for(int i=0;i<4;i++){
@@ -237,6 +268,7 @@ final class Engine implements GLSurfaceView.Renderer {
     }
     if(mask==0)return;
     int lower=Math.round(height*.46f),upper=height-lower-2;
+    if(lower<=0||upper<=0)return;
     int side=Math.round(w*.37f),mid=w-2*side;
     State.Snapshot frame=host.state.frame;
     int id=frame.id;
@@ -250,21 +282,21 @@ final class Engine implements GLSurfaceView.Renderer {
      projection=new ProjectionMath(id,(double)w/upper,rev,frame.profile);
      flat[2]=rectified(id,w,upper,false);
     }
-    if(key!=next||previous!=frame.profile||cachedAngle!=frame.angle){
+    if(key!=next||previous!=frame.profile||Double.compare(cachedAngle,frame.angle)!=0){
      cachedAngle=frame.angle;
      curvature=path.curvature(frame.angle);
      if(id>=2){marks[0]=lines(id,false,id==3&&rev);marks[1]=lines(id,true,false);}
      key=next;previous=frame.profile;
     }
     if((mask&(1<<id))!=0)draw(id,flat[2],0,lower+2,w,upper);
-    if(show&&(mask&(1<<id))!=0)overlay(marks[0],0,lower+2,w,upper);
+    if(show&&marks[0]!=null&&(mask&(1<<id))!=0)overlay(marks[0],0,lower+2,w,upper);
     if((mask&1)!=0)draw(0,flat[0],0,0,side-1,lower);
     if((mask&2)!=0)draw(1,flat[1],w-side+1,0,side-1,lower);
     int mw=Math.max(mid,(lower*11+14)/15),mh=Math.max(lower,(mid*15+10)/11);
     glEnable(GL_SCISSOR_TEST);glScissor(side+1,0,mid-2,lower);
     for(int i=0;i<4;i++)if((mask&(1<<i))!=0)draw(i,mesh[i],(w-mw)/2,(lower-mh)/2,mw,mh);
-    if(mask==15)seams.draw(frame.balance);
-    if(show&&(mask&(1<<id))!=0)overlay(marks[1],(w-mw)/2,(lower-mh)/2,mw,mh);
+    if(mask==15&&seams!=null)seams.draw(frame.balance);
+    if(show&&marks[1]!=null&&(mask&(1<<id))!=0)overlay(marks[1],(w-mw)/2,(lower-mh)/2,mw,mh);
     glDisable(GL_SCISSOR_TEST);
     if(glGetError()!=GL_NO_ERROR)fail("GPU 绘制失败");
    }catch(Exception ex){fail(ex.toString());}

@@ -26,7 +26,7 @@ final class State {
         id=prefs.getInt("start",-1);
         if(id<0)id=prefs.getInt("last",3);
         flip=prefs.getBoolean("flip",true);
-        mode=prefs.getInt("mode",1);
+        mode=prefs.getInt("mode",2);
         for(int i=0;i<4;i++){
             CameraTuningProfile p=CameraTuningProfile.defaults();
             for(int a=0;a<7;a++)p=p.with(a,prefs.getInt(i+"/"+a,p.get(a)));

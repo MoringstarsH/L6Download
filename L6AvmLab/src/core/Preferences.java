@@ -10,8 +10,9 @@ final class Preferences {
         return v instanceof Integer && (int)v>=low && (int)v<=high?(int)v:fallback;
     }
     static Map<String,Object> clean(Map<String,?> input){
-        Map<String,?> m=input.containsKey("schema")&&!Integer.valueOf(VERSION).equals(input.get("schema"))
-            ?Collections.emptyMap():input;
+        Map<String,?> raw=input==null?Collections.emptyMap():input;
+        Map<String,?> m=raw.containsKey("schema")&&!Integer.valueOf(VERSION).equals(raw.get("schema"))
+            ?Collections.emptyMap():raw;
         Map<String,Object> out=new HashMap<>();
         out.put("schema",VERSION);
         out.put("last",number(m,"last",0,3,3));

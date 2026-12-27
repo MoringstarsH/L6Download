@@ -85,4 +85,4 @@ Windows PowerShell：
 
 ## 独立子项目：`L6AvmLab/`
 
-仓库内另包含独立实验子项目 [`L6AvmLab/`](L6AvmLab/README.md)（**L6 AVM Lab v0.4.3**，`cn.l6.avmlab`，`versionCode=7`），用于吉利银河 L6 四路摄像头实时影像、原厂标定鱼眼校正、360° 拼接与多视角实验。该目录不接入根 Gradle 构建，使用其自带的 `build.ps1` 单独编译；属实验版本，静态参考线未经实车校准，请勿替代原厂倒车影像。
+仓库内另包含独立子项目 [`L6AvmLab/`](L6AvmLab/README.md)（**L6 AVM v1.0.0-RC**，`cn.l6.avm`，`versionCode=10`），用于吉利银河 L6 四路摄像头实时影像、原厂标定鱼眼校正、7 轴调参、360° 拼接与动态轨迹/雷达联动预览。该目录不接入根 Gradle 构建，使用其自带的 `build.ps1` 单独编译；静态与动态辅助线未经实车校准，请始终保留原厂倒车影像兜底。
