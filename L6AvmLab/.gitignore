@@ -1,0 +1,8 @@
+obj/
+build/
+*.apk
+*.apk.idsig
+*.zip
+*.log
+*.err
+__pycache__/

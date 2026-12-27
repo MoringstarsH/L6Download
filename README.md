@@ -80,3 +80,9 @@ Windows PowerShell：
 - 手机端 L6Download v1.7.1（已内嵌 `L6Helper v1.1.1`）：`app/build/outputs/apk/debug/app-debug.apk`
 - 车机端 L6Helper v1.1.1：`car-helper/build/outputs/apk/debug/car-helper-debug.apk`
 - 正式签名包需显式提供 `RELEASE_STORE_FILE`、`RELEASE_STORE_PASSWORD`、`RELEASE_KEY_ALIAS`、`RELEASE_KEY_PASSWORD` 环境变量或 Gradle 属性（支持统一基于工程根目录解析相对路径），严禁将密钥提交进仓库。
+
+---
+
+## 独立子项目：`L6AvmLab/`
+
+仓库内另包含独立实验子项目 [`L6AvmLab/`](L6AvmLab/README.md)（**L6 AVM Lab v0.4.3**，`cn.l6.avmlab`，`versionCode=7`），用于吉利银河 L6 四路摄像头实时影像、原厂标定鱼眼校正、360° 拼接与多视角实验。该目录不接入根 Gradle 构建，使用其自带的 `build.ps1` 单独编译；属实验版本，静态参考线未经实车校准，请勿替代原厂倒车影像。
