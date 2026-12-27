@@ -30,6 +30,7 @@ final class Controls extends FrameLayout {
     TextView title,badge,lines,mirror,diagnosis;
     final TextView[] missing=new TextView[3];
     DirectionDial dial;
+    TuningGesture gesture;
     View panel;
     boolean tuning,advanced;
     String mode="正在连接…",fps="";
@@ -37,7 +38,10 @@ final class Controls extends FrameLayout {
     Controls(Surround host){
         super(host);
         this.host=host; state=host.state;
-        setOnTouchListener(new TuningGesture(this));
+        setOnTouchListener(gesture=new TuningGesture(this));
+    }
+    void cancelActiveGesture(){
+        if(gesture!=null)gesture.cancelActiveGesture();
     }
     CameraTuningProfile profile(){return state.profiles[state.id];}
     GradientDrawable box(int color){return box(color,BORDER);}
@@ -97,10 +101,14 @@ final class Controls extends FrameLayout {
         int u=unit, edge=Math.round(h*.54f);
         addView(new Vehicle(host));
         addView(radar=new RadarView(host));
-        wake=button("已待机   ·   点按恢复",host::manual);
+        wake=button("已待机   ·   点按恢复",()->{
+            if(host.preempted)host.recoverFromPreemption();
+            else host.manual();
+        });
+        wake.setTextSize(TypedValue.COMPLEX_UNIT_PX,u*.29f);
         wake.setBackground(box(0xe6111924,0x6638bdf8));
         place(wake,w/2-3*u,h/4,6*u,u);
-        wake.setVisibility(host.link.standby?VISIBLE:GONE);
+        wake.setVisibility(host.link.standby||host.preempted?VISIBLE:GONE);
         for(int j=0;j<3;j++){
             TextView alert=missing[j]=label("",AMBER);alert.setBackground(box(DARK));
             alert.setVisibility(GONE);
@@ -153,7 +161,9 @@ final class Controls extends FrameLayout {
         for(int j=0;j<3;j++){
             if(missing[j]==null)continue;
             int i=j==2?state.id:j;
-            boolean absent=e!=null&&e.live&&e.rig.health[i].status!=CameraHealth.Status.STREAMING;
+            boolean absent=!host.preempted&&e!=null&&e.live
+                &&e.rig.health[i].status!=CameraHealth.Status.STREAMING
+                &&e.rig.health[i].status!=CameraHealth.Status.PREEMPTED;
             missing[j].setVisibility(absent?VISIBLE:GONE);
             if(absent)missing[j].setText(DIRECTIONS[i]+(e.rig.health[i].exhausted?" · 已暂停":" · 重连中"));
         }
@@ -162,6 +172,7 @@ final class Controls extends FrameLayout {
         host.manual();direction(id);
     }
     void direction(int id){
+        if(state.id!=id)cancelActiveGesture();
         state.id=id;state.prefs.edit().putInt("last",id).apply();
         if(tuning)drawer();
         refresh();
@@ -171,10 +182,30 @@ final class Controls extends FrameLayout {
         state.save(state.id,p);
         refresh();
     }
+    void updateFor(int cameraId,CameraTuningProfile p){
+        if(!tuning||cameraId!=state.id)return;
+        state.save(cameraId,p);
+        refresh();
+    }
     void refresh(){
         state.publish();
         if(radar!=null)radar.invalidate();
-        if(wake!=null)wake.setVisibility(host.link.standby?VISIBLE:GONE);
+        if(wake!=null){
+            boolean show=host.preempted||host.link.standby;
+            wake.setVisibility(show?VISIBLE:GONE);
+            LayoutParams wp=(LayoutParams)wake.getLayoutParams();
+            if(host.preempted){
+                wake.setText("相机被系统或原厂占用，已自动让出 · 点此手动恢复");
+                wake.setTextColor(GOLD);
+                wake.setBackground(box(0xee1c1512,0x88f59e0b));
+                if(wp!=null&&getWidth()>0){wp.width=getWidth()-unit;wp.leftMargin=unit/2;wake.setLayoutParams(wp);}
+            }else if(host.link.standby){
+                wake.setText("已待机   ·   点按恢复");
+                wake.setTextColor(WHITE);
+                wake.setBackground(box(0xe6111924,0x6638bdf8));
+                if(wp!=null&&getWidth()>0){wp.width=6*unit;wp.leftMargin=getWidth()/2-3*unit;wake.setLayoutParams(wp);}
+            }
+        }
         if(host.current!=null)host.current.view.requestRender();
         placeholders();
         if(title==null)return;
@@ -191,13 +222,14 @@ final class Controls extends FrameLayout {
     }
     boolean dismissPanel(){
         if(panel==null)return false;
+        cancelActiveGesture();
         removeView(panel); panel=null;tuning=false;diagnosis=null;
         java.util.Arrays.fill(bars,null);java.util.Arrays.fill(values,null);
         wakeStrip();
         return true;
     }
     void drawer(){
-        dismissPanel();tuning=true;
+        dismissPanel();cancelActiveGesture();tuning=true;
         wakeStrip();
         LinearLayout col=new LinearLayout(host);col.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg=new GradientDrawable();

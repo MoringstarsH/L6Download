@@ -20,6 +20,7 @@ final class Engine implements GLSurfaceView.Renderer {
   final Surround host;
   final Handler h;
   final GLSurfaceView view;
+  final CameraRigCoordinator coord;
   final CameraRig rig;
   final String[] names={"left","right","front","back"};
   Seams seams;
@@ -31,7 +32,6 @@ final class Engine implements GLSurfaceView.Renderer {
   final Runnable ticker=this::tick;
   boolean live;volatile boolean dead;long begin=SystemClock.elapsedRealtime(),lastTick=begin;
   Surface[] surfaces=new Surface[4];SurfaceTexture[] st=new SurfaceTexture[4];
-  AtomicBoolean[] dirty=new AtomicBoolean[4]; AtomicLongArray seen=new AtomicLongArray(4);
   AtomicIntegerArray counts=new AtomicIntegerArray(4);
   FloatBuffer[] mesh=new FloatBuffer[4];float[][] mat=new float[4][16];int[] tex=new int[4];
   FloatBuffer[] flat=new FloatBuffer[3];
@@ -143,7 +143,9 @@ final class Engine implements GLSurfaceView.Renderer {
   Engine(Surround host,boolean l){
    this.host=host;h=host.h;live=l;
    view=new GLSurfaceView(host);
-   rig=new CameraRig(host,host.cameras,surfaces,live,seen,view::requestRender);
+   coord=new CameraRigCoordinator(live);
+   rig=new CameraRig(host,host.cameras,surfaces,coord,view::requestRender,
+       ()->h.post(()->{if(!dead&&host.current==this)host.onCameraPreempted();}));
    view.setEGLContextClientVersion(2);
    view.setRenderer(this);view.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
   }
@@ -166,13 +168,13 @@ final class Engine implements GLSurfaceView.Renderer {
    }
   }
   void tick(){
-   if(dead||host.current!=this)return;
+   if(dead||host.current!=this||coord.isPreempted())return;
    long now=SystemClock.elapsedRealtime(),elapsed=now-begin;
 
    StringBuilder fps=new StringBuilder(32);
    long span=Math.max(1,now-lastTick);
    for(int i=0;i<4;i++){
-    long t=seen.get(i);
+    long t=coord.seen(i);
     if(!live&&t==0&&elapsed>9000){fail("ID "+i+" 无帧或断流，已停止全部预览");return;}
     fps.append("  ").append(Math.round(counts.getAndSet(i,0)*1000f/span));
    }
@@ -221,9 +223,8 @@ final class Engine implements GLSurfaceView.Renderer {
      }
      int t=GL_TEXTURE_EXTERNAL_OES;glBindTexture(t,tex[i]);glTexParameteri(t,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(t,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
      glTexParameteri(t,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(t,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
-     dirty[i]=new AtomicBoolean();
      SurfaceTexture texture=new SurfaceTexture(tex[i]);texture.setDefaultBufferSize(1280,800);
-     texture.setOnFrameAvailableListener(s->{if(!dead){dirty[i].set(true);view.requestRender();}},h);
+     texture.setOnFrameAvailableListener(s->{if(!dead&&coord.onFrameAvailable(i))view.requestRender();},h);
      Surface surface=new Surface(texture);
      synchronized(surfaceLock){
       if(dead){
@@ -255,16 +256,18 @@ final class Engine implements GLSurfaceView.Renderer {
    try{
     int mask=0;
     for(int i=0;i<4;i++){
-     if(dirty[i].getAndSet(false)){
+     int frameEpoch=coord.consumePendingFrame(i);
+     if(frameEpoch!=0){
       try{
        st[i].updateTexImage();st[i].getTransformMatrix(mat[i]);
-       seen.set(i,SystemClock.elapsedRealtime());counts.incrementAndGet(i);
+       if(coord.acceptRenderedFrame(i,frameEpoch,SystemClock.elapsedRealtime()))
+        counts.incrementAndGet(i);
       }catch(RuntimeException x){
        if(!live)throw x;
-       seen.set(i,0);rig.textureFailed(i);
+       coord.clearSeen(i);rig.textureFailed(i);
       }
      }
-     if(seen.get(i)>0&&rig.health[i].status!=CameraHealth.Status.STALE)mask|=1<<i;
+     if(coord.isRenderable(i))mask|=1<<i;
     }
     if(mask==0)return;
     int lower=Math.round(height*.46f),upper=height-lower-2;

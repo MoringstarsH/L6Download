@@ -8,8 +8,10 @@ import android.widget.FrameLayout;
 public class Surround extends Activity {
     final Handler h=new Handler(Looper.getMainLooper());
     final HandlerThread cameraThread=new HandlerThread("AVM-Camera");
+    final Object lifecycleLock=new Object();
     Handler cameras;
-    int request;
+    int request,pendingCloses;
+    boolean destroying,preempted;
     FrameLayout stage;
     Controls ui;
     Engine current;
@@ -33,7 +35,7 @@ public class Surround extends Activity {
                 request++;stop();
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 status("已待机","摄像头已释放");
-            }else connect();
+            }else if(!preempted)connect();
         }
         if(ui.title!=null&&(changed||was!=link.standby))ui.refresh();
         if(foreground&&mock!=null)h.postDelayed(poll,200);
@@ -41,12 +43,25 @@ public class Surround extends Activity {
     void manual(){
         boolean wake=link.standby;
         link.manual();
-        if(wake){ui.refresh();connect();}
+        if(wake&&!preempted){ui.refresh();connect();}
+    }
+    void onCameraPreempted(){
+        preempted=true;
+        request++;
+        stop();
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        status("相机已让出","相机被系统或原厂占用，已自动让出");
+        if(ui.title!=null)ui.refresh();
+    }
+    void recoverFromPreemption(){
+        preempted=false;
+        asked=false;
+        if(link.standby)link.manual();
+        if(ui.title!=null)ui.refresh();
+        connect();
     }
     void reconnect(){
-        asked=false;
-        if(link.standby)manual();
-        else connect();
+        recoverFromPreemption();
     }
     State state;
     boolean foreground,waiting,asked;
@@ -71,15 +86,15 @@ public class Surround extends Activity {
             c.hide(WindowInsets.Type.systemBars());
         }
         signal();
-        if(!link.standby&&current==null)connect();
+        if(!link.standby&&!preempted&&current==null)connect();
     }
     void connect(){
-        if(!foreground||waiting||link.standby)return;
+        if(!foreground||waiting||link.standby||preempted)return;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         int token=++request;
         cameras.post(()->{
             boolean available=CameraRig.available(this);
-            h.post(()->{if(token==request&&foreground&&!link.standby&&!waiting)ready(available);});
+            h.post(()->{if(token==request&&foreground&&!link.standby&&!waiting&&!preempted)ready(available);});
         });
     }
     void ready(boolean available){
@@ -117,8 +132,20 @@ public class Surround extends Activity {
             h.removeCallbacks(e.ticker);
             e.view.onPause();
             stage.removeView(e.view);
-            e.rig.close(e::release);
+            synchronized(lifecycleLock){pendingCloses++;}
+            e.rig.close(()->{
+                e.release();
+                onRigClosed();
+            });
         }
+    }
+    private void onRigClosed(){
+        boolean quit;
+        synchronized(lifecycleLock){
+            if(pendingCloses>0)pendingCloses--;
+            quit=destroying&&pendingCloses==0;
+        }
+        if(quit)cameraThread.quitSafely();
     }
     protected void onPause(){
         foreground=false;request++;h.removeCallbacks(poll);
@@ -128,7 +155,12 @@ public class Surround extends Activity {
     protected void onDestroy(){
         h.removeCallbacksAndMessages(null);
         stop();
-        cameraThread.quitSafely();
+        boolean quitNow;
+        synchronized(lifecycleLock){
+            destroying=true;
+            quitNow=pendingCloses==0;
+        }
+        if(quitNow)cameraThread.quitSafely();
         super.onDestroy();
     }
     public void onBackPressed(){
