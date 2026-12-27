@@ -38,17 +38,22 @@ final class Engine implements GLSurfaceView.Renderer {
   int paint;
   FloatBuffer[] marks=new FloatBuffer[2];
   // Ground plane in factory calibration coordinates. Illustrative dimensions only.
+  final AckermannTrajectory path=new AckermannTrajectory();
+  final double[] ground=new double[2];
+  double curvature,cachedAngle=Double.NaN;
+  int color;
   void point(FloatBuffer b,int id,boolean bird,boolean mirror,double lateral,double dist,double alpha){
-   double x=2600+lateral,y=id==2?1640-dist:6310+dist;
+   path.point(curvature,id==3,lateral*.001,dist*.001,ground);
+   double x=2600+ground[0]*1000,y=id==2?1640-ground[1]*1000:6310+ground[1]*1000;
    double u=(x+700)/6600,v=(y+500)/9000;
    if(!bird){
     double[] r=rot[id],t=trans[id];
     double X=r[0]*x+r[1]*y+t[0],Y=r[3]*x+r[4]*y+t[1],Z=r[6]*x+r[7]*y+t[2];
-    if(!projection.screen(X,Y,Z,xy))alpha=0;
+    if(!projection.screen(X,Y,Z,xy)){alpha=0;xy[0]=xy[1]=.5;}
     u=xy[0]; v=xy[1];
    }
    double fade=bird?1:Math.min(1,Math.max(0,(4500-dist)/2600));
-   b.put((float)u).put((float)v).put((float)(alpha*fade));
+   b.put((float)u).put((float)v).put((float)(alpha*fade)).put(color);
   }
   void strip(FloatBuffer b,int id,boolean bird,boolean mirror,double x1,double x2,double near,double far,double opacity){
    for(double d=near;d<far;d+=90){
@@ -59,23 +64,31 @@ final class Engine implements GLSurfaceView.Renderer {
   }
   FloatBuffer lines(int id,boolean bird,boolean mirror){
    FloatBuffer b=marks[bird?1:0];
-   if(b==null)b=ByteBuffer.allocateDirect(50000).order(ByteOrder.nativeOrder()).asFloatBuffer();
+   if(b==null)b=ByteBuffer.allocateDirect(110000).order(ByteOrder.nativeOrder()).asFloatBuffer();
    b.clear();
+   double dynamic=curvature;
    for(int sign:new int[]{-1,1}){
+    curvature=dynamic;color=0;
     double near=bird?0:(id==2?260:440),far=bird?2200:4500;
     strip(b,id,bird,mirror,690*sign,910*sign,near,far,.32);
     for(int x:new int[]{690,910}){
      double half=bird?19:14;
      strip(b,id,bird,mirror,(x-half)*sign,(x+half)*sign,near,far,.93);
     }
-    for(int d:new int[]{900,1600,2700})if(d<far)strip(b,id,bird,mirror,690*sign,800*sign,d,d+32,.98);
+    curvature=0;
+    if(dynamic!=0)strip(b,id,bird,mirror,790*sign,822*sign,near,far,.52);
+    for(int d:new int[]{500,1000,2000}){
+     color=d==500?2:d==1000?1:0;
+     strip(b,id,bird,mirror,525*sign,940*sign,d,d+42,.97);
+    }
    }
+   curvature=dynamic;
    b.flip();return b;
   }
   void overlay(FloatBuffer b,int x,int y,int width,int high){
    glViewport(x,y,width,high);glUseProgram(paint);glEnable(GL_BLEND);
    glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
-   glVertexAttribPointer(0,3,GL_FLOAT,false,0,b);glDrawArrays(GL_TRIANGLES,0,b.limit()/3);
+   glVertexAttribPointer(0,4,GL_FLOAT,false,0,b);glDrawArrays(GL_TRIANGLES,0,b.limit()/4);
    glDisable(GL_BLEND);glUseProgram(program);
   }
   final float[][] grid=new float[81*61][4];
@@ -163,8 +176,8 @@ final class Engine implements GLSurfaceView.Renderer {
     glAttachShader(program,shader(GL_FRAGMENT_SHADER,"#extension GL_OES_EGL_image_external : require\nprecision mediump float; uniform samplerExternalOES cam; uniform mat4 m; varying vec2 uv; void main(){if(uv.x<0.||uv.y<0.||uv.x>1.||uv.y>1.)discard;gl_FragColor=texture2D(cam,(m*vec4(uv.x,1.-uv.y,0.,1.)).xy);}"));
     glBindAttribLocation(program,0,"a");glLinkProgram(program);int[] ok={0};glGetProgramiv(program,GL_LINK_STATUS,ok,0);if(ok[0]==0)throw new RuntimeException(glGetProgramInfoLog(program));
     paint=glCreateProgram();
-    glAttachShader(paint,shader(GL_VERTEX_SHADER,"attribute vec3 pt; varying lowp float opacity; void main(){gl_Position=vec4(pt.x*2.-1.,1.-pt.y*2.,0.,1.); opacity=pt.z;}"));
-    glAttachShader(paint,shader(GL_FRAGMENT_SHADER,"precision mediump float; varying lowp float opacity; void main(){gl_FragColor=vec4(1.,.82,.025,opacity);}"));
+    glAttachShader(paint,shader(GL_VERTEX_SHADER,"attribute vec4 pt; varying lowp vec4 rgba; void main(){gl_Position=vec4(pt.x*2.-1.,1.-pt.y*2.,0.,1.); rgba=vec4(1.,pt.w>1.5?.11:pt.w>.5?.48:.82,.025,pt.z);}"));
+    glAttachShader(paint,shader(GL_FRAGMENT_SHADER,"precision mediump float; varying lowp vec4 rgba; void main(){gl_FragColor=rgba;}"));
     glBindAttribLocation(paint,0,"pt");glLinkProgram(paint);glGetProgramiv(paint,GL_LINK_STATUS,ok,0);if(ok[0]==0)throw new RuntimeException(glGetProgramInfoLog(paint));
     glUseProgram(program);transform=glGetUniformLocation(program,"m");glEnableVertexAttribArray(0);
     try(InputStream src=host.getAssets().open("params.json")){
@@ -224,6 +237,10 @@ final class Engine implements GLSurfaceView.Renderer {
     if(key!=next||previous!=frame.profile){
      projection=new ProjectionMath(id,(double)w/upper,rev,frame.profile);
      flat[2]=rectified(id,w,upper,false);
+    }
+    if(key!=next||previous!=frame.profile||cachedAngle!=frame.angle){
+     cachedAngle=frame.angle;
+     curvature=path.curvature(frame.angle);
      if(id>=2){marks[0]=lines(id,false,id==3&&rev);marks[1]=lines(id,true,false);}
      key=next;previous=frame.profile;
     }

@@ -42,8 +42,24 @@ final class SystemTest {
         check(Preferences.pinch(130,100,Float.NaN)==130);
         check(Preferences.pinch(130,100,130)==100);
     }
+    static void trajectory(){
+        AckermannTrajectory path=new AckermannTrajectory();
+        for(double angle:new double[]{0,.1,-.1,.5,.50001,180,-180,540,-540}){
+            for(boolean reverse:new boolean[]{true,false})for(double d:new double[]{0,.5,1,2,4.5}){
+                double[] l=path.wheel(angle,reverse,false,d),r=path.wheel(-angle,reverse,true,d);
+                check(Double.isFinite(l[0]+l[1]));
+                check(Math.abs(l[0]+r[0])<1e-9&&Math.abs(l[1]-r[1])<1e-9);
+                if(Math.abs(angle)<.51)check(Math.abs(l[0]+.812)<1e-5&&Math.abs(l[1]-d)<1e-5);
+                double[] center=path.center(angle,reverse);
+                if(center!=null){
+                    double initial=Math.hypot(-.812-center[0],center[1]);
+                    check(Math.abs(Math.hypot(l[0]-center[0],l[1]-center[1])-initial)<1e-6);
+                }
+            }
+        }
+    }
     public static void main(String[] args){
-        preferences();cameras();pinch();
+        preferences();cameras();pinch();trajectory();
         System.out.println("PASS "+checks+" system checks");
     }
 }

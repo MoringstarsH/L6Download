@@ -17,6 +17,7 @@ final class Controls extends FrameLayout {
     final State state;
     final TextView[] values=new TextView[7], presets=new TextView[3];
     final SeekBar[] bars=new SeekBar[7];
+    SimulationBar simulation;
     TextView title,badge,lines,mirror,diagnosis;
     final TextView[] missing=new TextView[3];
     DirectionDial dial;
@@ -89,7 +90,7 @@ final class Controls extends FrameLayout {
             presets[i]=button(LENSES[i],()->change(FOV,PRESETS[k]));
             cell(strip,presets[i],1);
         }
-        lines=button("",()->{state.mode=state.mode==0?1:0;state.prefs.edit().putInt("mode",state.mode).apply();refresh();});
+        lines=button("",()->{state.mode=(state.mode+1)%3;state.prefs.edit().putInt("mode",state.mode).apply();refresh();});
         mirror=button("",()->{state.flip=!state.flip;state.prefs.edit().putBoolean("flip",state.flip).apply();refresh();});
         cell(strip,lines,1.4f);cell(strip,mirror,1.5f);
         for(int i=0;i<2;i++){
@@ -99,13 +100,19 @@ final class Controls extends FrameLayout {
         }
         // Keep the video clear once the driver has finished switching views.
         strip.animate().alpha(.72f).setStartDelay(3800).setDuration(450).start();
+        showSimulation();
         status(mode,fps);refresh();
+    }
+    void showSimulation(){
+        if(simulation!=null)removeView(simulation);
+        simulation=host.mock==null?null:new SimulationBar(this,host.mock);
+        if(simulation!=null)place(simulation,0,getHeight()-unit*2,getWidth(),unit*2);
     }
     void status(String m,String f){
         mode=m;fps=f;
         placeholders();
         if(badge!=null){
-            badge.setText(mode);
+            badge.setText(host.mock==null?mode:"模拟信号 · "+mode);
             badge.setTextColor(mode.equals("四路实时")?BLUE:AMBER);
         }
         if(diagnosis!=null)diagnosis.setText(mode+"\n"+fps);
@@ -135,7 +142,7 @@ final class Controls extends FrameLayout {
         if(host.current!=null)host.current.view.requestRender();
         placeholders();
         title.setText(DIRECTIONS[state.id]);dial.invalidate();
-        lines.setText(state.mode>0?"参考线 开":"参考线 关");
+        lines.setText(new String[]{"参考线 关","仅静态","动态+静态"}[state.mode]);
         lines.setTextColor(state.mode>0?AMBER:WHITE);
         mirror.setText(state.flip?"后视镜像 开":"后视镜像 关");
         for(int i=0;i<3;i++)highlight(presets[i],profile().get(0)==PRESETS[i]);
@@ -214,8 +221,23 @@ final class Controls extends FrameLayout {
         }
         toggle(col,"flip","默认后视镜像",true);
 
+        LinearLayout modes=row(col,unit);
+        for(int i=0;i<3;i++){
+            int value=i;
+            TextView b=button(new String[]{"关闭","仅静态","动态+静态"}[i],()->{
+                state.mode=value;state.prefs.edit().putInt("mode",value).apply();refresh();settings();
+            });
+            highlight(b,i==state.mode);cell(modes,b,1);
+        }
         toggle(col,"balance","接缝亮度与白平衡",true);
-        col.addView(label("静态线未经实车校准，仅作示意，不能用于测距。",AMBER),-1,unit);
+        col.addView(label("辅助线未经实车校准，仅作参考。",AMBER),-1,unit);
+        TextView sim=button("模拟车辆信号   "+(host.mock==null?"关":"开"),()->{
+            dismissPanel();
+            host.mock=host.mock==null?new MockVehicleSignalProvider():null;
+            if(host.mock!=null&&state.mode==1)state.mode=2;
+            showSimulation();host.signal();status(mode,fps);
+        });
+        sim.setTextColor(AMBER);cell(row(col,unit),sim,1);
         col.addView(label("镜头参数管理",BLUE),-1,unit);
         for(int id:ORDER){
             CameraTuningProfile p=state.profiles[id];
@@ -227,7 +249,7 @@ final class Controls extends FrameLayout {
             for(int i=0;i<4;i++)state.save(i,CameraTuningProfile.defaults());
             state.prefs.edit().remove("preset").apply();refresh();settings();
         }),1);
-        col.addView(label("系统状态与诊断   ·   v0.7.0",BLUE),-1,unit);
+        col.addView(label("系统状态与诊断   ·   v0.8.0",BLUE),-1,unit);
         col.addView(diagnosis=label("",WHITE),-1,unit*3/2);status(mode,fps);
         cell(row(col,unit),button("重新连接四路相机",()->{host.asked=false;host.connect();}),1);
         col.addView(label("保留原厂倒车影像兜底，不修改系统。",AMBER),-1,unit);

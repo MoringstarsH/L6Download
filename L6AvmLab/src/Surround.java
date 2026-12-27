@@ -13,6 +13,11 @@ public class Surround extends Activity {
     FrameLayout stage;
     Controls ui;
     Engine current;
+    MockVehicleSignalProvider mock;
+    void signal(){
+        state.vehicle=mock==null?VehicleState.unavailable():mock.read(SystemClock.elapsedRealtime());
+        ui.refresh();
+    }
     State state;
     boolean foreground,waiting,asked;
 

@@ -8,6 +8,7 @@ final class State {
     int id;
     boolean flip;
     int mode;
+    VehicleState vehicle=VehicleState.unavailable();
     volatile Snapshot frame;
 
     State(SharedPreferences prefs){
@@ -43,11 +44,14 @@ final class State {
     }
     void publish(){frame=new Snapshot(this);}
     static final class Snapshot {
-        final int id;
+        final int id,mode;
+        final double angle;
         final boolean flip,guides,balance;
         final CameraTuningProfile profile;
         Snapshot(State s){
             balance=s.prefs.getBoolean("balance",true);
+            mode=s.mode;
+            angle=mode==2&&s.vehicle.source!=VehicleState.Source.UNAVAILABLE?s.vehicle.steeringAngleDeg:0;
             id=s.id; flip=s.flip; guides=s.mode>0; profile=s.profiles[id];
         }
     }
