@@ -8,9 +8,10 @@ $out=(New-Item -ItemType Directory -Force $OutputDirectory).FullName
 $obj=(New-Item -ItemType Directory -Path (Join-Path $out ([guid]::NewGuid().ToString()))).FullName
 Push-Location $PSScriptRoot
 try {
-    $math=(Get-ChildItem src/tuning,tests -Filter *.java -Recurse).FullName
+    $math=(Get-ChildItem src/tuning,src/core,src/guidance,src/vehicle,tests -Filter *.java -Recurse).FullName
     javac -encoding UTF-8 --release 11 -d "$obj/tests" $math
     java -ea -cp "$obj/tests" cn.l6.avm.MathTest
+    java -ea -cp "$obj/tests" cn.l6.avm.SystemTest
     if ($TestsOnly) { return }
     $sources=(Get-ChildItem src -Filter *.java -Recurse).FullName
     $version=([xml](Get-Content AndroidManifest.xml -Raw)).manifest.versionName

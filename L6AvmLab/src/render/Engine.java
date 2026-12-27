@@ -124,7 +124,7 @@ final class Engine implements GLSurfaceView.Renderer {
   Engine(Surround host,boolean l){
    this.host=host;h=host.h;live=l;
    view=new GLSurfaceView(host);
-   rig=new CameraRig(host,h,surfaces,this::fail);
+   rig=new CameraRig(host,host.cameras,surfaces,live,seen,view::requestRender);
    view.setEGLContextClientVersion(2);
    view.setRenderer(this);view.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
   }
@@ -138,11 +138,18 @@ final class Engine implements GLSurfaceView.Renderer {
    for(int i=0;i<4;i++){
     long t=seen.get(i);
     if(t==0)ready=false;
-    if((t==0&&elapsed>9000)||(live&&t>0&&now-t>1800)){fail("ID "+i+" 无帧或断流，已停止全部预览");return;}
+    if(!live&&t==0&&elapsed>9000){fail("ID "+i+" 无帧或断流，已停止全部预览");return;}
     fps+="  "+Math.round(counts.getAndSet(i,0)*1000f/Math.max(1,now-lastTick));
    }
    lastTick=now;
-   host.status(!ready?"正在连接…":live?"四路实时":"离线样片 · 非实时",live?"左 / 右 / 前 / 后   "+fps+" FPS":"静态样片 · 无相机帧率");
+   String issue="";
+   if(live)for(int i=0;i<4;i++){
+    CameraHealth slot=rig.health[i];
+    if(slot.status!=CameraHealth.Status.STREAMING)
+     issue+=Controls.DIRECTIONS[i]+(slot.exhausted?" 暂停 ":" 重连中 ");
+   }
+   host.status(live?(issue.isEmpty()?"四路实时":issue):"离线样片 · 非实时",
+      live?"左 / 右 / 前 / 后   "+fps+" FPS":"静态样片 · 无相机帧率");
    h.postDelayed(this::tick,1000);
   }
   int shader(int type,String src){
@@ -184,7 +191,7 @@ final class Engine implements GLSurfaceView.Renderer {
      }
     }
     seams=new Seams(this);
-    if(live)h.post(()->rig.open(0));
+    if(live)rig.start();
    }catch(Exception x){fail(x.toString());}
   }
   public void onSurfaceChanged(GL10 g,int x,int y){w=x;height=y;key=-1;}
@@ -196,14 +203,14 @@ final class Engine implements GLSurfaceView.Renderer {
    glClearColor(.035f,.07f,.11f,1);glClear(GL_COLOR_BUFFER_BIT);
    if(dead||surfaces[3]==null)return;
    try{
-    boolean all=true;
+    int mask=0;
     for(int i=0;i<4;i++){
      if(dirty[i].getAndSet(false)){
       st[i].updateTexImage();st[i].getTransformMatrix(mat[i]);seen.set(i,SystemClock.elapsedRealtime());counts.incrementAndGet(i);
      }
-     if(seen.get(i)==0)all=false;
+     if(seen.get(i)>0&&rig.health[i].status!=CameraHealth.Status.STALE)mask|=1<<i;
     }
-    if(!all)return;
+    if(mask==0)return;
     int lower=Math.round(height*.46f),upper=height-lower-2;
     int side=Math.round(w*.37f),mid=w-2*side;
     State.Snapshot frame=host.state.frame;
@@ -220,14 +227,14 @@ final class Engine implements GLSurfaceView.Renderer {
      if(id>=2){marks[0]=lines(id,false,id==3&&rev);marks[1]=lines(id,true,false);}
      key=next;previous=frame.profile;
     }
-    draw(id,flat[2],0,lower+2,w,upper);
-    if(show)overlay(marks[0],0,lower+2,w,upper);
-    draw(0,flat[0],0,0,side-1,lower);
-    draw(1,flat[1],w-side+1,0,side-1,lower);
+    if((mask&(1<<id))!=0)draw(id,flat[2],0,lower+2,w,upper);
+    if(show&&(mask&(1<<id))!=0)overlay(marks[0],0,lower+2,w,upper);
+    if((mask&1)!=0)draw(0,flat[0],0,0,side-1,lower);
+    if((mask&2)!=0)draw(1,flat[1],w-side+1,0,side-1,lower);
     int mw=Math.max(mid,(lower*11+14)/15),mh=Math.max(lower,(mid*15+10)/11);
     glEnable(GL_SCISSOR_TEST);glScissor(side+1,0,mid-2,lower);
-    for(int i=0;i<4;i++)draw(i,mesh[i],(w-mw)/2,(lower-mh)/2,mw,mh);
-    seams.draw(frame.balance);
+    for(int i=0;i<4;i++)if((mask&(1<<i))!=0)draw(i,mesh[i],(w-mw)/2,(lower-mh)/2,mw,mh);
+    if(mask==15)seams.draw(frame.balance);
     if(show)overlay(marks[1],(w-mw)/2,(lower-mh)/2,mw,mh);
     glDisable(GL_SCISSOR_TEST);
     if(glGetError()!=GL_NO_ERROR)fail("GPU 绘制失败");

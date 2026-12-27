@@ -35,7 +35,7 @@ final class TuningGesture implements View.OnTouchListener {
             controls.update(start.with(YAW,start.get(YAW)+Math.round((e.getX()-x)*80/v.getWidth()))
                     .with(PITCH,start.get(PITCH)+Math.round((y-e.getY())*180/v.getHeight())));
         }else if(n==2&&span>1){
-            controls.update(start.with(FOV,Math.round(start.get(FOV)*span/Math.max(1,distance))));
+            controls.update(start.with(FOV,Preferences.pinch(start.get(FOV),span,distance)));
         }
         return true;
     }

@@ -1,0 +1,29 @@
+package cn.l6.avm;
+
+// Only the camera handler mutates this state. GL and UI consume the volatile status.
+final class CameraHealth {
+    enum Status { CONNECTING, STREAMING, STALE, RECOVERING, SAMPLE_MODE }
+    volatile Status status;
+    volatile boolean exhausted;
+    long deadline,stableSince;
+    int retries,epoch;
+    CameraHealth(boolean live){status=live?Status.CONNECTING:Status.SAMPLE_MODE;}
+    int start(long now){
+        status=retries==0?Status.CONNECTING:Status.RECOVERING;
+        deadline=now+9000;
+        return ++epoch;
+    }
+    void frame(long now){
+        if(status==Status.STALE||status==Status.SAMPLE_MODE)return;
+        if(status!=Status.STREAMING)stableSince=now;
+        status=Status.STREAMING;
+        deadline=now+1800;
+        if(now-stableSince>=5000)retries=0;
+    }
+    boolean expired(long now){return deadline>0 && now>=deadline;}
+    long failed(){
+        ++epoch;deadline=0;status=Status.STALE;
+        exhausted=retries>=5;
+        return exhausted?-1:500L<<retries++;
+    }
+}

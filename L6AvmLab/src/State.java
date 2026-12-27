@@ -6,14 +6,26 @@ final class State {
     final SharedPreferences prefs;
     final CameraTuningProfile[] profiles=new CameraTuningProfile[4];
     int id;
-    boolean flip,guides;
+    boolean flip;
+    int mode;
     volatile Snapshot frame;
 
     State(SharedPreferences prefs){
         this.prefs=prefs;
-        id=prefs.getInt("start",3);
+        java.util.Map<String,?> before=prefs.getAll();
+        java.util.Map<String,Object> safe=Preferences.clean(before);
+        if(!safe.equals(before)){
+            SharedPreferences.Editor e=prefs.edit().clear();
+            safe.forEach((key,v)->{
+                if(v instanceof Integer)e.putInt(key,(Integer)v);
+                else e.putBoolean(key,(Boolean)v);
+            });
+            e.apply();
+        }
+        id=prefs.getInt("start",-1);
+        if(id<0)id=prefs.getInt("last",3);
         flip=prefs.getBoolean("flip",true);
-        guides=prefs.getBoolean("guides",true);
+        mode=prefs.getInt("mode",1);
         for(int i=0;i<4;i++){
             CameraTuningProfile p=CameraTuningProfile.defaults();
             for(int a=0;a<7;a++)p=p.with(a,prefs.getInt(i+"/"+a,p.get(a)));
@@ -36,7 +48,7 @@ final class State {
         final CameraTuningProfile profile;
         Snapshot(State s){
             balance=s.prefs.getBoolean("balance",true);
-            id=s.id; flip=s.flip; guides=s.guides; profile=s.profiles[id];
+            id=s.id; flip=s.flip; guides=s.mode>0; profile=s.profiles[id];
         }
     }
 }

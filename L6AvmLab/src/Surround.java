@@ -7,6 +7,9 @@ import android.widget.FrameLayout;
 
 public class Surround extends Activity {
     final Handler h=new Handler(Looper.getMainLooper());
+    final HandlerThread cameraThread=new HandlerThread("AVM-Camera");
+    Handler cameras;
+    int request;
     FrameLayout stage;
     Controls ui;
     Engine current;
@@ -15,6 +18,7 @@ public class Surround extends Activity {
 
     public void onCreate(Bundle b){
         super.onCreate(b);
+        cameraThread.start();cameras=new Handler(cameraThread.getLooper());
         state=new State(getSharedPreferences("avm",MODE_PRIVATE));
         stage=new FrameLayout(this);
         stage.setBackgroundColor(0xff07090c);
@@ -35,7 +39,13 @@ public class Surround extends Activity {
     }
     void connect(){
         if(!foreground||waiting)return;
-        boolean available=CameraRig.available(this);
+        int token=++request;
+        cameras.post(()->{
+            boolean available=CameraRig.available(this);
+            h.post(()->{if(token==request&&foreground)ready(available);});
+        });
+    }
+    void ready(boolean available){
         boolean granted=checkSelfPermission(android.Manifest.permission.CAMERA)==0;
         if(available&&!granted&&!asked){
             waiting=asked=true;
@@ -73,9 +83,13 @@ public class Surround extends Activity {
         }
     }
     protected void onPause(){
-        foreground=false;
+        foreground=false;request++;
         stop();
         super.onPause();
+    }
+    protected void onDestroy(){
+        cameraThread.quitSafely();
+        super.onDestroy();
     }
     public void onBackPressed(){
         if(!ui.dismissPanel())super.onBackPressed();

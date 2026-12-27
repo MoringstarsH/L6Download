@@ -18,6 +18,7 @@ final class Controls extends FrameLayout {
     final TextView[] values=new TextView[7], presets=new TextView[3];
     final SeekBar[] bars=new SeekBar[7];
     TextView title,badge,lines,mirror,diagnosis;
+    final TextView[] missing=new TextView[3];
     DirectionDial dial;
     View panel;
     boolean tuning,advanced;
@@ -68,6 +69,11 @@ final class Controls extends FrameLayout {
         unit=Math.max(1,Math.min(w/13,h/17));
         int u=unit, edge=Math.round(h*.54f);
         addView(new Vehicle(host));
+        for(int j=0;j<3;j++){
+            TextView alert=missing[j]=label("",AMBER);alert.setBackground(box(DARK));
+            alert.setVisibility(GONE);
+            place(alert,j==2?w/2-2*u:j==0?w*18/100-2*u:w*82/100-2*u,j==2?h/4:h*73/100,4*u,u);
+        }
         dial=new DirectionDial(this);place(dial,u/4,u/4,5*u/2,5*u/2);
         title=label("",WHITE);title.setBackground(box(DARK));
         place(title,w/2-u,u/5,2*u,u*4/5);
@@ -83,8 +89,8 @@ final class Controls extends FrameLayout {
             presets[i]=button(LENSES[i],()->change(FOV,PRESETS[k]));
             cell(strip,presets[i],1);
         }
-        lines=button("",()->{state.guides=!state.guides;refresh();});
-        mirror=button("",()->{state.flip=!state.flip;refresh();});
+        lines=button("",()->{state.mode=state.mode==0?1:0;state.prefs.edit().putInt("mode",state.mode).apply();refresh();});
+        mirror=button("",()->{state.flip=!state.flip;state.prefs.edit().putBoolean("flip",state.flip).apply();refresh();});
         cell(strip,lines,1.4f);cell(strip,mirror,1.5f);
         for(int i=0;i<2;i++){
             final int id=i;
@@ -97,14 +103,25 @@ final class Controls extends FrameLayout {
     }
     void status(String m,String f){
         mode=m;fps=f;
+        placeholders();
         if(badge!=null){
             badge.setText(mode);
             badge.setTextColor(mode.equals("四路实时")?BLUE:AMBER);
         }
         if(diagnosis!=null)diagnosis.setText(mode+"\n"+fps);
     }
+    void placeholders(){
+        Engine e=host.current;
+        for(int j=0;j<3;j++){
+            if(missing[j]==null)continue;
+            int i=j==2?state.id:j;
+            boolean absent=e!=null&&e.live&&e.rig.health[i].status!=CameraHealth.Status.STREAMING;
+            missing[j].setVisibility(absent?VISIBLE:GONE);
+            if(absent)missing[j].setText(DIRECTIONS[i]+(e.rig.health[i].exhausted?" · 已暂停":" · 重连中"));
+        }
+    }
     void select(int id){
-        state.id=id;
+        state.id=id;state.prefs.edit().putInt("last",id).apply();
         if(tuning)drawer();
         refresh();
     }
@@ -116,9 +133,10 @@ final class Controls extends FrameLayout {
     void refresh(){
         state.publish();
         if(host.current!=null)host.current.view.requestRender();
+        placeholders();
         title.setText(DIRECTIONS[state.id]);dial.invalidate();
-        lines.setText(state.guides?"参考线 开":"参考线 关");
-        lines.setTextColor(state.guides?AMBER:WHITE);
+        lines.setText(state.mode>0?"参考线 开":"参考线 关");
+        lines.setTextColor(state.mode>0?AMBER:WHITE);
         mirror.setText(state.flip?"后视镜像 开":"后视镜像 关");
         for(int i=0;i<3;i++)highlight(presets[i],profile().get(0)==PRESETS[i]);
         for(int a=0;a<7;a++)if(bars[a]!=null){
@@ -182,10 +200,10 @@ final class Controls extends FrameLayout {
         col.setPadding(unit/5,unit/4,unit/5,unit/4);scroll.addView(col);
         cell(row(col,unit),button("设置中心     × 关闭",this::dismissPanel),1);
         col.addView(label("画面与默认偏好",BLUE),-1,unit);
-        int start=state.prefs.getInt("start",3),f=state.prefs.getInt("preset",0);
+        int start=state.prefs.getInt("start",-1),f=state.prefs.getInt("preset",0);
         LinearLayout views=row(col,unit);cell(views,label("启动",WHITE),1);
-        for(int id:ORDER){
-            TextView v=button(DIRECTIONS[id],()->{state.prefs.edit().putInt("start",id).apply();settings();});
+        for(int id:new int[]{-1,2,3,0,1}){
+            TextView v=button(id==-1?"记忆":DIRECTIONS[id],()->{state.prefs.edit().putInt("start",id).apply();settings();});
             highlight(v,start==id);cell(views,v,1);
         }
         LinearLayout lens=row(col,unit);cell(lens,label("视野",WHITE),1);
@@ -195,7 +213,7 @@ final class Controls extends FrameLayout {
             highlight(v,f==value);cell(lens,v,1);
         }
         toggle(col,"flip","默认后视镜像",true);
-        toggle(col,"guides","默认静态参考线",true);
+
         toggle(col,"balance","接缝亮度与白平衡",true);
         col.addView(label("静态线未经实车校准，仅作示意，不能用于测距。",AMBER),-1,unit);
         col.addView(label("镜头参数管理",BLUE),-1,unit);
@@ -209,7 +227,7 @@ final class Controls extends FrameLayout {
             for(int i=0;i<4;i++)state.save(i,CameraTuningProfile.defaults());
             state.prefs.edit().remove("preset").apply();refresh();settings();
         }),1);
-        col.addView(label("系统状态与诊断   ·   v0.6.0",BLUE),-1,unit);
+        col.addView(label("系统状态与诊断   ·   v0.7.0",BLUE),-1,unit);
         col.addView(diagnosis=label("",WHITE),-1,unit*3/2);status(mode,fps);
         cell(row(col,unit),button("重新连接四路相机",()->{host.asked=false;host.connect();}),1);
         col.addView(label("保留原厂倒车影像兜底，不修改系统。",AMBER),-1,unit);
@@ -217,6 +235,7 @@ final class Controls extends FrameLayout {
     void toggle(LinearLayout col,String key,String text,boolean def){
         boolean value=state.prefs.getBoolean(key,def);
         TextView b=button(text+(value?"   开":"   关"),()->{
+            if(key.equals("flip"))state.flip=!value;
             state.prefs.edit().putBoolean(key,!value).apply();refresh();settings();
         });
         b.setTextColor(value?BLUE:WHITE);cell(row(col,unit),b,1);
