@@ -77,15 +77,12 @@ class CarHelperStore internal constructor(
 
     constructor(context: Context) : this(File(context.applicationContext.noBackupFilesDir, FILE_NAME))
 
-    @Volatile
-    private var clearFailedBlocked = false
+    private val pathKey = file.canonicalPath
 
-    fun isClearBlocked(): Boolean = clearFailedBlocked
+    fun isClearBlocked(): Boolean = pathKey in blockedPaths
 
-    @Synchronized
-    fun load(): CarHelperPairing? {
-        if (clearFailedBlocked) return null
-        return readFromDisk()
+    fun load(): CarHelperPairing? = synchronized(blockedPaths) {
+        if (isClearBlocked()) null else readFromDisk()
     }
 
     private fun readFromDisk(): CarHelperPairing? {
@@ -109,15 +106,13 @@ class CarHelperStore internal constructor(
         }
     }
 
-    @Synchronized
     fun loadForTarget(targetHost: String, targetPort: Int): CarHelperPairing? {
         val pairing = load() ?: return null
         return if (pairing.matchesTarget(targetHost, targetPort)) pairing else null
     }
 
-    @Synchronized
     @Throws(IOException::class)
-    fun save(pairing: CarHelperPairing) {
+    fun save(pairing: CarHelperPairing): Unit = synchronized(blockedPaths) {
         val parent = file.parentFile
         if (parent != null && !parent.exists() && !parent.mkdirs()) {
             throw IOException("无法创建配对凭证目录: ${parent.absolutePath}")
@@ -161,7 +156,7 @@ class CarHelperStore internal constructor(
             if (tmpFile.exists() || !file.isFile || readFromDisk() != expected) {
                 throw IOException("配对凭证替换后回读校验失败")
             }
-            clearFailedBlocked = false
+            blockedPaths.remove(pathKey)
         } catch (e: IOException) {
             val cleanupFailure = deleteTemporaryOrDescribe(tmpFile)
             if (cleanupFailure != null) {
@@ -189,11 +184,10 @@ class CarHelperStore internal constructor(
         }
     }
 
-    @Synchronized
     @Throws(IOException::class)
-    fun clear() {
+    fun clear(): Unit = synchronized(blockedPaths) {
         if (!file.exists()) {
-            clearFailedBlocked = false
+            blockedPaths.remove(pathKey)
             return
         }
         val deleted = try {
@@ -202,13 +196,14 @@ class CarHelperStore internal constructor(
             false
         }
         if (!deleted || file.exists()) {
-            clearFailedBlocked = true
+            blockedPaths.add(pathKey)
             throw IOException("清除旧配对凭证文件失败，已阻断继续复用: ${file.absolutePath}")
         }
-        clearFailedBlocked = false
+        blockedPaths.remove(pathKey)
     }
 
     companion object {
+        private val blockedPaths = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         const val FILE_NAME = "car_helper_auth.json"
         const val DEFAULT_PORT = 18623
     }

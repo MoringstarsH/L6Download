@@ -1028,12 +1028,17 @@ class LocalTlsAdbShellEngine(
         val needsCopy = managedApkPath != tmpTarget
 
         // 阶段 1：检查本机 ADB 通道并执行前置复制（此阶段失败属于 NOT_DISPATCHED，允许安全回退 RootService）
+        fun verifyCleanup() = runAdbShellIfConnected(
+            "rm -f \"$tmpTarget\" && [ ! -e \"$tmpTarget\" ]", timeoutMs = 5_000L
+        )?.exitCode == 0
+        var copyCleaned = true
         var adbReadyForInstall = false
         synchronized(this) {
             val t = activeTransport
             if (t != null && !t.isConnected()) discardActiveTransport()
             if (t != null && t === activeTransport) {
                 if (needsCopy) {
+                    copyCleaned = false
                     val copyRes = runAdbShellIfConnected(
                         "cp \"$managedApkPath\" \"$tmpTarget\" && chmod 0644 \"$tmpTarget\"",
                         timeoutMs = 60_000L
@@ -1042,7 +1047,7 @@ class LocalTlsAdbShellEngine(
                         adbReadyForInstall = true
                     } else {
                         logWarn("[本机ADB] 前置复制 APK 到 /data/local/tmp 未成功（NOT_DISPATCHED），准备清理并回退 RootService")
-                        runAdbShellIfConnected("rm -f \"$tmpTarget\"", timeoutMs = 5_000L)
+                        copyCleaned = verifyCleanup()
                     }
                 } else {
                     adbReadyForInstall = true
@@ -1057,11 +1062,10 @@ class LocalTlsAdbShellEngine(
                 val t = activeTransport
                 if (t == null || !t.isConnected()) {
                     discardActiveTransport()
-                    return installViaRoot(managedApkPath, checkAuthStillValid, expectedAuthEpoch, authEpochFilePath)
+                    return installViaRoot(managedApkPath, checkAuthStillValid, expectedAuthEpoch, authEpochFilePath, copyCleaned)
                 } else {
                     if (!checkAuthStillValid()) {
-                        val cleaned = !needsCopy ||
-                            runAdbShellIfConnected("rm -f \"$tmpTarget\"", timeoutMs = 5_000L)?.exitCode == 0
+                        val cleaned = !needsCopy || verifyCleanup()
                         return revokedInstall(cleaned)
                     }
                     try {
@@ -1103,14 +1107,7 @@ class LocalTlsAdbShellEngine(
             val hasFailure = FAILURE_REGEX.containsMatchIn(adbRes.output)
             val hasSuccess = SUCCESS_REGEX.containsMatchIn(adbRes.output)
             val errorCode = InstallErrorTranslator.extractErrorCode(adbRes.output)
-            var tmpCleaned = true
-            if (needsCopy) {
-                val verifyRm = runAdbShellIfConnected(
-                    "if [ -e \"$tmpTarget\" ]; then rm -f \"$tmpTarget\"; fi; [ ! -e \"$tmpTarget\" ]",
-                    timeoutMs = 5_000L
-                )
-                tmpCleaned = verifyRm?.exitCode == 0
-            }
+            val tmpCleaned = !needsCopy || verifyCleanup()
 
             return when {
                 adbRes.exitCode == 0 && hasSuccess && !hasFailure -> {
@@ -1126,7 +1123,7 @@ class LocalTlsAdbShellEngine(
                         tmpCleanedUp = tmpCleaned
                     )
                 }
-                adbRes.exitCode != 0 || hasFailure -> {
+                adbRes.exitCode >= 0 && hasFailure -> {
                     PrivilegedOpResult(
                         ok = false,
                         via = "adb_shell",
@@ -1145,7 +1142,7 @@ class LocalTlsAdbShellEngine(
                         via = "adb_shell",
                         exitCode = adbRes.exitCode,
                         output = adbRes.output,
-                        error = "pm install 返回退出码 0 但缺少明确 Success/Failure 响应，结果未确认",
+                        error = "pm install 返回退出码 ${adbRes.exitCode}，未获得一致的 Success/Failure 响应，结果未确认",
                         dispatched = true,
                         uncertain = true,
                         installErrorCode = null,
@@ -1155,7 +1152,7 @@ class LocalTlsAdbShellEngine(
             }
         }
 
-        return installViaRoot(managedApkPath, checkAuthStillValid, expectedAuthEpoch, authEpochFilePath)
+        return installViaRoot(managedApkPath, checkAuthStillValid, expectedAuthEpoch, authEpochFilePath, copyCleaned)
     }
 
     private fun revokedInstall(cleaned: Boolean) = PrivilegedOpResult(
@@ -1167,11 +1164,12 @@ class LocalTlsAdbShellEngine(
         managedApkPath: String,
         checkAuthStillValid: () -> Boolean,
         expectedAuthEpoch: Long? = null,
-        authEpochFilePath: String? = null
+        authEpochFilePath: String? = null,
+        copyCleaned: Boolean
     ): PrivilegedOpResult {
         // 仅 NOT_DISPATCHED 允许安全降级走受控 RootService 执行 pm install
         logInfo("[本机ADB] 本机 ADB TLS 不可用（NOT_DISPATCHED），降级走受控 RootService 执行 pm install")
-        if (!checkAuthStillValid()) return revokedInstall(true)
+        if (!checkAuthStillValid()) return revokedInstall(copyCleaned)
         val rootRes = if (expectedAuthEpoch != null && !authEpochFilePath.isNullOrBlank()) {
             rootBridge.installApk(managedApkPath, expectedAuthEpoch, authEpochFilePath)
         } else {
@@ -1346,8 +1344,8 @@ class LocalTlsAdbShellEngine(
         private val ANSI_CSI = Regex("""\u001B\[[0-9;?]*[ -/]*[@-~]""")
         private val PURE_DIGITS = Regex("""^\d+$""")
         private val PKG_UID_REGEX = Regex("""package:([a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z][a-zA-Z0-9_]*)+)\s+uid:(\d+)""")
-        private val FAILURE_REGEX = Regex("""(?im)(^|\s)Failure\b""")
-        private val SUCCESS_REGEX = Regex("""(?im)^\s*Success\s*$""")
+        private val FAILURE_REGEX = RootServiceProtocol.INSTALL_FAILURE
+        private val SUCCESS_REGEX = RootServiceProtocol.INSTALL_SUCCESS
 
         internal fun buildAdbInstallCommand(tmpTarget: String, removeAfter: Boolean): String {
             return if (removeAfter) {

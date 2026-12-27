@@ -1,6 +1,7 @@
 package com.flymeauto.carhelper.root
 
 import android.content.Context
+import com.flymeauto.carhelper.adb.AuthRevokedException
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.os.Process
@@ -10,12 +11,44 @@ import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 
-class RootServiceClient(
+open class RootServiceClient(
     private val socketName: String = RootServiceProtocol.SOCKET_NAME,
-    private val timeoutMs: Int = 30_000
+    private val timeoutMs: Int = 30_000,
+    private val restartIncompatible: ((RootServiceClient) -> RootServiceResponse)? = null
 ) : RootServiceBridge {
 
-    fun request(action: String, params: Map<String, String> = emptyMap()): RootServiceResponse {
+    // Runtime operations are synchronous. Keep concurrent HTTP requests and queue jobs isolated.
+    private val writeAuth = ThreadLocal<Map<String, String>>()
+
+    internal fun <T> withWriteAuth(epoch: Long, file: File, block: () -> T): T {
+        val previous = writeAuth.get()
+        writeAuth.set(mapOf("expectedAuthEpoch" to epoch.toString(), "authEpochFile" to file.absolutePath))
+        return try {
+            block()
+        } finally {
+            if (previous == null) writeAuth.remove() else writeAuth.set(previous)
+        }
+    }
+
+    private fun write(action: String, params: Map<String, String> = emptyMap()): RootServiceResponse {
+        val auth = writeAuth.get() ?: throw AuthRevokedException("缺少授权代次，已拒绝写入")
+        val result = request(action, params + auth)
+        if (result.data["revoked"] == "true") throw AuthRevokedException()
+        return result
+    }
+
+    internal fun request(action: String, params: Map<String, String> = emptyMap()): RootServiceResponse {
+        if (action in RootServiceProtocol.WRITE_ACTIONS && !RootServiceProtocol.compatible(ping())) {
+            val restarted = restartIncompatible?.invoke(this)
+            if (restarted == null || !RootServiceProtocol.compatible(restarted)) {
+                return RootServiceResponse(false, -1, data = mapOf("dispatched" to "false"),
+                    error = "RootService 协议不兼容，已拒绝写入")
+            }
+        }
+        return exchange(action, params)
+    }
+
+    internal open fun exchange(action: String, params: Map<String, String>): RootServiceResponse {
         val socket = LocalSocket()
         var dispatched = false
         return try {
@@ -65,16 +98,16 @@ class RootServiceClient(
     ))
 
     override fun enableWirelessAdb(): RootServiceResponse =
-        request(RootServiceProtocol.ACTION_ENABLE_WIRELESS_ADB)
+        write(RootServiceProtocol.ACTION_ENABLE_WIRELESS_ADB)
 
     override fun getTlsPortInfo(): RootServiceResponse =
         request(RootServiceProtocol.ACTION_GET_TLS_PORT_INFO)
 
     override fun injectAdbKey(pubkeyLine: String): RootServiceResponse =
-        request(RootServiceProtocol.ACTION_INJECT_ADB_KEY, mapOf("pubkeyLine" to pubkeyLine))
+        write(RootServiceProtocol.ACTION_INJECT_ADB_KEY, mapOf("pubkeyLine" to pubkeyLine))
 
     override fun restartAdbd(): RootServiceResponse =
-        request(RootServiceProtocol.ACTION_RESTART_ADBD)
+        write(RootServiceProtocol.ACTION_RESTART_ADBD)
 
     override fun getDeviceInfo(): RootServiceResponse =
         request(RootServiceProtocol.ACTION_GET_DEVICE_INFO)
@@ -86,13 +119,13 @@ class RootServiceClient(
         request(RootServiceProtocol.ACTION_INSPECT_OVERLAY, mapOf("packageName" to packageName))
 
     override fun setOverlay(packageName: String, mode: String): RootServiceResponse =
-        request(
+        write(
             RootServiceProtocol.ACTION_SET_OVERLAY,
             mapOf("packageName" to packageName, "mode" to mode)
         )
 
     override fun grantPermission(packageName: String, permission: String): RootServiceResponse =
-        request(
+        write(
             RootServiceProtocol.ACTION_GRANT_PERMISSION,
             mapOf("packageName" to packageName, "permission" to permission)
         )
@@ -114,7 +147,7 @@ class RootServiceClient(
     }
 
     override fun setAppOp(packageName: String, op: String, mode: String): RootServiceResponse =
-        request(
+        write(
             RootServiceProtocol.ACTION_SET_APPOP,
             mapOf("packageName" to packageName, "op" to op, "mode" to mode)
         )
@@ -129,7 +162,7 @@ class RootServiceClient(
         request(RootServiceProtocol.ACTION_DUMP_PACKAGE, mapOf("packageName" to packageName))
 
     override fun addBatteryWhitelist(packageName: String): RootServiceResponse =
-        request(RootServiceProtocol.ACTION_ADD_BATTERY_WHITELIST, mapOf("packageName" to packageName))
+        write(RootServiceProtocol.ACTION_ADD_BATTERY_WHITELIST, mapOf("packageName" to packageName))
 
     override fun getBatteryWhitelist(): RootServiceResponse =
         request(RootServiceProtocol.ACTION_GET_BATTERY_WHITELIST)
@@ -138,7 +171,7 @@ class RootServiceClient(
         request(RootServiceProtocol.ACTION_GET_SECURE_SETTING, mapOf("key" to key))
 
     override fun putSecureSetting(key: String, value: String): RootServiceResponse =
-        request(
+        write(
             RootServiceProtocol.ACTION_PUT_SECURE_SETTING,
             mapOf("key" to key, "value" to value)
         )

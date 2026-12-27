@@ -636,20 +636,29 @@ class CarHelperClient(
             val initMsg = if (initialPos <= 1) "已上传，排队等待车机安装..." else "已上传，排队等待（第 $initialPos 位）..."
             log("[插件] $initMsg (jobId=$jobId)")
             onStageUpdate(initMsg)
-            return pollInstallJobUntilTerminal(
-                rawHost = rawHost,
-                port = port,
-                pairing = pairing,
-                jobId = jobId,
-                expectedSha = sha256Hex,
-                exactSize = exactSize,
-                isCancelled = isCancelled,
-                log = log,
-                onStageUpdate = onStageUpdate,
-                onConnectionOpened = onConnectionOpened,
-                onConnectionClosed = onConnectionClosed,
-                onUnauthorized = onUnauthorized
-            )
+            return try {
+                pollInstallJobUntilTerminal(
+                    rawHost = rawHost,
+                    port = port,
+                    pairing = pairing,
+                    jobId = jobId,
+                    expectedSha = sha256Hex,
+                    exactSize = exactSize,
+                    isCancelled = isCancelled,
+                    log = log,
+                    onStageUpdate = onStageUpdate,
+                    onConnectionOpened = onConnectionOpened,
+                    onConnectionClosed = onConnectionClosed,
+                    onUnauthorized = onUnauthorized
+                )
+            } catch (e: Exception) {
+                CarHelperInstallResult(
+                    ok = false, outcome = "UNCERTAIN", exitCode = -1, output = "",
+                    error = "车机已受理任务 ($jobId)，轮询异常，结果未确认，请在车机核实：${e.message}",
+                    via = "car_helper_queue", sha256 = sha256Hex, bytesReceived = exactSize,
+                    cleanedUp = false, jobId = jobId, uncertain = true
+                )
+            }
         }
 
         verifyResponseIdentityHeader(pairing, serverIdentityHeader)
@@ -797,6 +806,7 @@ class CarHelperClient(
                     onConnectionOpened = onConnectionOpened,
                     onConnectionClosed = onConnectionClosed
                 )
+                if (st.jobId != jobId) throw java.net.ProtocolException("轮询任务编号缺失或不匹配")
                 consecutiveErrors = 0
                 st
             } catch (e: CarHelperIdentityMismatchException) {
@@ -816,7 +826,10 @@ class CarHelperClient(
                     jobId = jobId,
                     uncertain = true
                 )
+            } catch (e: java.net.ProtocolException) {
+                throw e
             } catch (e: CarHelperApiException) {
+                if (e.statusCode in 200..299) throw e
                 // S13: 任务已入队后轮询遇 401/403/404 均返回 UNCERTAIN（绝不谎报未进安装），401 并行触发重配
                 if (e.statusCode == 401 || e.statusCode == 403 || e.statusCode == 404) {
                     if (e.statusCode == 401) {
@@ -1137,25 +1150,26 @@ class CarHelperClient(
             ""
         }
         if (rawStatus !in VALID_JOB_STATUSES) {
-            throw IOException("车机安装任务响应缺少合法 status 字段: '${rawStatus.ifBlank { "<missing>" }}'")
+            throw java.net.ProtocolException("车机安装任务响应缺少合法 status 字段: '${rawStatus.ifBlank { "<missing>" }}'")
         }
         val reportObj = json.optJSONObject("permissionReport")
+        if (!json.isNull("permissionReport") && reportObj == null) {
+            throw java.net.ProtocolException("permissionReport 格式异常")
+        }
         val report = if (reportObj != null) {
             val itemsArr = reportObj.optJSONArray("items")
+                ?: throw java.net.ProtocolException("permissionReport.items 缺失或格式异常")
             val items = mutableListOf<PermissionGrantReportItem>()
-            if (itemsArr != null) {
-                val limit = minOf(itemsArr.length(), MAX_REPORT_ITEMS)
-                for (i in 0 until limit) {
-                    val o = itemsArr.getJSONObject(i)
-                    items.add(
-                        PermissionGrantReportItem(
-                            name = o.optString("name", ""),
-                            category = o.optString("category", ""),
-                            status = o.optString("status", ""),
-                            detail = o.optString("detail", "")
-                        )
-                    )
-                }
+            for (i in 0 until itemsArr.length()) {
+                val o = itemsArr.optJSONObject(i)
+                    ?: throw java.net.ProtocolException("permissionReport.items[$i] 格式异常")
+                fun field(key: String) = o.opt(key) as? String
+                    ?: throw java.net.ProtocolException("permissionReport.items[$i].$key 缺失或格式异常")
+                val item = PermissionGrantReportItem(
+                    name = field("name"), category = field("category"),
+                    status = field("status"), detail = field("detail")
+                )
+                if (i < MAX_REPORT_ITEMS) items.add(item)
             }
             PermissionGrantReportSummary(
                 packageName = reportObj.optString("packageName", ""),

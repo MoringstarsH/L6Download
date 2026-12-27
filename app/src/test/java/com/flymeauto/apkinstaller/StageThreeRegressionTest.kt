@@ -249,6 +249,7 @@ class StageThreeRegressionTest {
         val sha = MessageDigest.getInstance("SHA-256").digest(apkBytes).joinToString("") { "%02x".format(it) }
 
         val scenarios = listOf(
+            Triple(goodIdentity, JSONObject().put("jobId", "job_nullitem").put("status", "QUEUED"), false),
             // (responseIdentityHeader, bodyJson, expectUnauthorized)
             Triple(
                 wrongIdentity,
@@ -318,6 +319,10 @@ class StageThreeRegressionTest {
                                         .put("serverIdentity", goodIdentity)
                                         .put("capabilities", JSONObject().put("asyncInstall", true))
                                 )
+                                "/api/v1/install/jobs/job_nullitem" -> Triple(200, goodIdentity,
+                                    JSONObject().put("jobId", "job_nullitem").put("status", "SUCCEEDED")
+                                        .put("sha256", sha).put("bytesReceived", apkBytes.size)
+                                        .put("permissionReport", JSONObject().put("items", org.json.JSONArray("[null]"))))
                                 else -> Triple(202, respIdHeader, body202)
                             }
                             val payload = payloadObj.toString().toByteArray(Charsets.UTF_8)
@@ -407,5 +412,18 @@ class StageThreeRegressionTest {
         assertTrue(clearErr.message.orEmpty().contains("清除旧配对凭证文件失败"))
         assertTrue(lyingStore.isClearBlocked())
         assertNull(lyingStore.load())
+        val other = CarHelperStore(File(dir3, "./${target3.name}"))
+        assertTrue(other.isClearBlocked())
+        assertNull(other.load())
+        other.clear()
+        assertFalse(lyingStore.isClearBlocked())
+        other.save(pairing)
+        assertThrows(IOException::class.java) { lyingStore.clear() }
+        // Windows File.renameTo cannot replace an existing file. Simulate Android atomic replacement.
+        CarHelperStore(target3, renamer = { src, dst ->
+            java.nio.file.Files.move(src.toPath(), dst.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            true
+        }, deleter = { it.delete() }).save(pairing.copy(token = "b".repeat(64)))
+        assertEquals("b".repeat(64), lyingStore.load()?.token)
     }
 }

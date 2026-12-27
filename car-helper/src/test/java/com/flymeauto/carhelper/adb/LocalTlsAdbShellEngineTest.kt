@@ -8,6 +8,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import com.flymeauto.carhelper.install.InstallJobManager
+import com.flymeauto.carhelper.install.InstallJobStatus
+import com.flymeauto.carhelper.install.EnqueueJobResult
 import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicInteger
@@ -487,36 +490,7 @@ class LocalTlsAdbShellEngineTest {
             }
         }
 
-        val engine = LocalTlsAdbShellEngine(
-            rootBootstrapper = { fakeBridge.ping() },
-            rootBridge = fakeBridge,
-            pubKeyLineProvider = { "A".repeat(400) + " l6helper@adb" },
-            hasPersistentKeyProvider = { true },
-            transportFactory = {
-                object : LocalAdbTransport {
-                    private var connected = false
-                    override fun isConnected() = connected
-                    override fun connect(host: String, port: Int, timeoutMs: Long): Boolean {
-                        connected = true
-                        return true
-                    }
-                    override fun shell(command: String, timeoutMs: Long): LocalShellResult {
-                        return when {
-                            command == "id -u" -> LocalShellResult(0, "0\n")
-                            command.startsWith("cp ") -> LocalShellResult(0, "")
-                            command.contains("/system/bin/pm") -> throw IOException("ADB shell 超时 (900000ms)")
-                            else -> LocalShellResult(0, "")
-                        }
-                    }
-                    override fun requestRoot(timeoutMs: Long) = ""
-                    override fun disconnect() { connected = false }
-                }
-            },
-            discoverTlsPort = { 41234 },
-            sleepFn = {}
-        )
-
-        assertTrue(engine.ensureConnected().adbConnected)
+        val engine = connectedEngine(fakeBridge) { throw IOException("ADB shell 超时 (900000ms)") }
         val res = engine.installManagedApk("/data/user/0/com.flymeauto.carhelper/cache/staging/l6helper_big258.apk")
         assertFalse(res.ok)
         assertTrue(res.dispatched)
@@ -727,6 +701,71 @@ class LocalTlsAdbShellEngineTest {
         } catch (_: AuthRevokedException) {
         }
         assertEquals(0, enableWirelessCalls.get())
+    }
+
+    private fun connectedEngine(
+        fakeBridge: RootServiceBridge,
+        disconnectAfterCopy: Boolean = false,
+        install: () -> LocalShellResult
+    ): LocalTlsAdbShellEngine {
+        val engine = LocalTlsAdbShellEngine(
+            rootBootstrapper = { fakeBridge.ping() },
+            rootBridge = fakeBridge,
+            pubKeyLineProvider = { "A".repeat(400) + " l6helper@adb" },
+            hasPersistentKeyProvider = { true },
+            transportFactory = {
+                object : LocalAdbTransport {
+                    private var connected = false
+                    override fun isConnected() = connected
+                    override fun connect(host: String, port: Int, timeoutMs: Long): Boolean {
+                        connected = true
+                        return true
+                    }
+                    override fun shell(command: String, timeoutMs: Long): LocalShellResult {
+                        return when {
+                            command == "id -u" -> LocalShellResult(0, "0\n")
+                            command.startsWith("cp ") -> {
+                                if (disconnectAfterCopy) connected = false
+                                LocalShellResult(0, "")
+                            }
+                            command.contains("/system/bin/pm") -> install()
+                            else -> LocalShellResult(0, "")
+                        }
+                    }
+                    override fun requestRoot(timeoutMs: Long) = ""
+                    override fun disconnect() { connected = false }
+                }
+            },
+            discoverTlsPort = { 41234 },
+            sleepFn = {}
+        )
+
+        assertTrue(engine.ensureConnected().adbConnected)
+        return engine
+    }
+
+    @Test fun disconnectedCopyRevokedCannotClaimCleanup() {
+        val engine = connectedEngine(fakeRootBridge(), true) { error("unexpected install") }
+        val result = engine.installManagedApk("/data/user/0/com.flymeauto.carhelper/cache/staging/l6helper_copy.apk") { false }
+        assertFalse(result.dispatched)
+        assertFalse(result.tmpCleanedUp)
+    }
+
+    @Test fun killedAdbInstallFreezesQueue() {
+        val engine = connectedEngine(fakeRootBridge()) { LocalShellResult(137, "Killed") }
+        InstallJobManager(
+            installRunner = { _, _ -> engine.installManagedApk("/data/local/tmp/l6helper_killed.apk") },
+            permissionGranter = { _, _ -> error("unexpected grant") }
+        ).use { queue ->
+            val file = java.io.File.createTempFile("killed", ".apk").apply { writeText("x") }
+            val job = (queue.enqueue(file, file.name, "a".repeat(64), 1L, false, "test") as EnqueueJobResult.Accepted).job
+            val deadline = System.nanoTime() + 3_000_000_000L
+            while (queue.getJob(job.jobId)?.status?.isTerminal() != true && System.nanoTime() < deadline) Thread.sleep(10)
+            assertEquals(137, queue.getJob(job.jobId)?.exitCode)
+            assertEquals(InstallJobStatus.UNCERTAIN, queue.getJob(job.jobId)?.status)
+            assertTrue(queue.isUnresolvedBlocked())
+            assertFalse(queue.canAcceptNewJob())
+        }
     }
 
     private fun fakeRootBridge(

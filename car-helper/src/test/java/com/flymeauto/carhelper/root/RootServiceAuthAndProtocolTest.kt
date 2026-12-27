@@ -11,6 +11,60 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 
 class RootServiceAuthAndProtocolTest {
+    @Test fun standaloneWritesCarryOriginalEpochAndRejectRevokedResponse() {
+        val epoch = tmp.newFile("paired_tokens.revocation_epoch").apply { writeText("7") }
+        val writes = mutableSetOf<String>()
+        val client = object : RootServiceClient() {
+            override fun exchange(action: String, params: Map<String, String>): RootServiceResponse {
+                if (action == RootServiceProtocol.ACTION_PING) return RootServiceResponse(true, data = params)
+                assertEquals("7", params["expectedAuthEpoch"])
+                assertEquals(epoch.absolutePath, params["authEpochFile"])
+                writes.add(action)
+                return try {
+                    RootServiceMain.requireWriteAuth(params) { it == epoch.absolutePath }
+                    RootServiceResponse(true)
+                } catch (_: com.flymeauto.carhelper.adb.AuthRevokedException) {
+                    RootServiceResponse(false, 401, data = mapOf("revoked" to "true"))
+                }
+            }
+        }
+        client.withWriteAuth(7, epoch) {
+            client.enableWirelessAdb()
+            client.injectAdbKey("key")
+            client.restartAdbd()
+            client.setOverlay("com.test", "allow")
+            client.grantPermission("com.test", "android.permission.CAMERA")
+            client.setAppOp("com.test", "CAMERA", "allow")
+            client.addBatteryWhitelist("com.test")
+            client.putSecureSetting("accessibility_enabled", "1")
+            assertEquals(RootServiceProtocol.WRITE_ACTIONS - RootServiceProtocol.ACTION_INSTALL_APK, writes)
+            epoch.writeText("8")
+            org.junit.Assert.assertThrows(com.flymeauto.carhelper.adb.AuthRevokedException::class.java) {
+                client.enableWirelessAdb()
+            }
+        }
+        org.junit.Assert.assertThrows(com.flymeauto.carhelper.adb.AuthRevokedException::class.java) {
+            client.restartAdbd()
+        }
+    }
+
+    @Test fun revokeBetweenKeyPreparationAndReplacementStopsWrite() {
+        val epoch = tmp.newFile("paired_tokens.revocation_epoch").apply { writeText("7") }
+        val params = mapOf("expectedAuthEpoch" to "7", "authEpochFile" to epoch.absolutePath)
+        val target = tmp.newFile("adb_keys").apply { writeText("old") }
+        org.junit.Assert.assertThrows(com.flymeauto.carhelper.adb.AuthRevokedException::class.java) {
+            com.flymeauto.carhelper.adb.AdbKeysUpdater.updateAtomically(
+                target, "A".repeat(400) + " l6helper@adb",
+                applyPermissions = { epoch.writeText("8") },
+                beforeWrite = { RootServiceMain.requireWriteAuth(params) { it == epoch.absolutePath } }
+            )
+        }
+        assertEquals("old", target.readText())
+        org.junit.Assert.assertThrows(com.flymeauto.carhelper.adb.AuthRevokedException::class.java) {
+            RootServiceMain.requireWriteAuth(emptyMap())
+        }
+    }
+
     @Test fun s08_timeoutAndMissingVerdict() {
         assertTrue(RootServiceProtocol.timeout("install_apk", 30000) > 900000)
         assertEquals(30000, RootServiceProtocol.timeout("ping", 30000))
@@ -24,9 +78,12 @@ class RootServiceAuthAndProtocolTest {
         val ping = RootServiceResponse(true, data = mapOf("protocolVersion" to RootServiceProtocol.PROTOCOL_VERSION.toString(),
             "buildVersion" to RootServiceProtocol.buildVersion))
         assertTrue(RootServiceProtocol.compatible(ping))
+        assertEquals(3, RootServiceProtocol.PROTOCOL_VERSION)
+        val old = ping.copy(data = ping.data + ("protocolVersion" to "2"))
+        assertFalse(RootServiceProtocol.compatible(old))
         var online = true
         val events = mutableListOf<String>()
-        val restarted = RootServiceStarter.ensureCompatible({ RootServiceResponse(online) }, {
+        val restarted = RootServiceStarter.ensureCompatible({ old.copy(ok = online) }, {
             events.add("shutdown")
             online = false
             RootServiceResponse(true)

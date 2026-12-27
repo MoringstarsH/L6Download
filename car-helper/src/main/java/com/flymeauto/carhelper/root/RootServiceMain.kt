@@ -105,11 +105,38 @@ object RootServiceMain {
         }
     }
 
+    internal fun requireWriteAuth(
+        params: Map<String, String>,
+        allowPath: (String) -> Boolean = RootServiceProtocol::isValidAuthEpochFilePath
+    ) {
+        val expected = params["expectedAuthEpoch"]?.toLongOrNull()
+        val path = params["authEpochFile"].orEmpty()
+        if (expected == null || expected < 0 || !allowPath(path) || readAuthEpoch(File(path)) != expected) {
+            throw com.flymeauto.carhelper.adb.AuthRevokedException()
+        }
+    }
+
     private fun dispatchAction(
         action: String,
         params: Map<String, String>,
         serverSocket: LocalServerSocket
+    ): RootServiceResponse = try {
+        if (action in RootServiceProtocol.WRITE_ACTIONS) requireWriteAuth(params)
+        executeAction(action, params, serverSocket)
+    } catch (e: com.flymeauto.carhelper.adb.AuthRevokedException) {
+        RootServiceResponse(false, 401, error = e.message,
+            data = mapOf("dispatched" to "false", "revoked" to "true"))
+    }
+
+    private fun executeAction(
+        action: String,
+        params: Map<String, String>,
+        serverSocket: LocalServerSocket
     ): RootServiceResponse {
+        fun writeExec(command: List<String>): LocalShellResult {
+            requireWriteAuth(params)
+            return runExec(command)
+        }
         return when (action) {
             RootServiceProtocol.ACTION_PING -> {
                 val idRes = runExec(listOf("/system/bin/id", "-u"))
@@ -132,12 +159,12 @@ object RootServiceMain {
                 val logs = mutableListOf<String>()
                 val curAdb = runExec(listOf("/system/bin/settings", "--user", "0", "get", "global", "adb_enabled")).output.trim()
                 if (curAdb != "1") {
-                    val r1 = runExec(listOf("/system/bin/settings", "--user", "0", "put", "global", "adb_enabled", "1"))
+                    val r1 = writeExec(listOf("/system/bin/settings", "--user", "0", "put", "global", "adb_enabled", "1"))
                     logs.add("adb_enabled=1 (rc=${r1.exitCode})")
                 }
-                val r2 = runExec(listOf("/system/bin/settings", "--user", "0", "put", "global", "adb_wifi_enabled", "1"))
+                val r2 = writeExec(listOf("/system/bin/settings", "--user", "0", "put", "global", "adb_wifi_enabled", "1"))
                 logs.add("adb_wifi_enabled=1 (rc=${r2.exitCode})")
-                val r3 = runExec(listOf("/system/bin/setprop", "persist.adb.tls_server.enable", "1"))
+                val r3 = writeExec(listOf("/system/bin/setprop", "persist.adb.tls_server.enable", "1"))
                 logs.add("persist.adb.tls_server.enable=1 (rc=${r3.exitCode})")
                 val ok = r2.exitCode == 0 && r3.exitCode == 0
                 RootServiceResponse(
@@ -167,7 +194,14 @@ object RootServiceMain {
                 val pubkeyLine = params["pubkeyLine"].orEmpty()
                 val res = AdbKeysUpdater.updateAtomically(
                     targetFile = File(AdbKeysUpdater.DEFAULT_ADB_KEYS_PATH),
-                    pubkeyLine = pubkeyLine
+                    pubkeyLine = pubkeyLine,
+                    beforeWrite = { requireWriteAuth(params) },
+                    applyPermissions = { file ->
+                        AdbKeysUpdater.applyStrictPermissions(file) { command ->
+                            val result = writeExec(command)
+                            result.exitCode to result.output
+                        }
+                    }
                 )
                 RootServiceResponse(
                     ok = res.succeeded,
@@ -186,9 +220,9 @@ object RootServiceMain {
                 val pidRes = runExec(listOf("/system/bin/pidof", "adbd"))
                 val pids = pidRes.output.trim().split(Regex("""\s+""")).filter { it.all { ch -> ch.isDigit() } && it.isNotEmpty() }
                 val res = if (pids.isNotEmpty()) {
-                    runExec(listOf("/system/bin/kill", "-9") + pids)
+                    writeExec(listOf("/system/bin/kill", "-9") + pids)
                 } else {
-                    runExec(listOf("/system/bin/setprop", "ctl.restart", "adbd"))
+                    writeExec(listOf("/system/bin/setprop", "ctl.restart", "adbd"))
                 }
                 RootServiceResponse(
                     ok = res.exitCode == 0,
@@ -251,7 +285,7 @@ object RootServiceMain {
                     return RootServiceResponse(ok = false, exitCode = 3, error = "当前用户为 $curUser，仅允许操作用户 0")
                 }
                 val before = runExec(listOf("/system/bin/appops", "get", "--user", "0", pkg, "SYSTEM_ALERT_WINDOW")).output.trim()
-                val setRes = runExec(listOf("/system/bin/appops", "set", "--user", "0", pkg, "SYSTEM_ALERT_WINDOW", mode))
+                val setRes = writeExec(listOf("/system/bin/appops", "set", "--user", "0", pkg, "SYSTEM_ALERT_WINDOW", mode))
                 val after = runExec(listOf("/system/bin/appops", "get", "--user", "0", pkg, "SYSTEM_ALERT_WINDOW")).output.trim()
                 RootServiceResponse(
                     ok = setRes.exitCode == 0,
@@ -275,7 +309,7 @@ object RootServiceMain {
                 if (curUser != "0") {
                     return RootServiceResponse(ok = false, exitCode = 3, error = "当前用户为 $curUser，仅允许操作用户 0")
                 }
-                val grantRes = runExec(listOf("/system/bin/pm", "grant", "--user", "0", pkg, perm))
+                val grantRes = writeExec(listOf("/system/bin/pm", "grant", "--user", "0", pkg, perm))
                 val dumpRes = runExec(listOf("/system/bin/dumpsys", "package", pkg))
                 val granted = dumpRes.exitCode == 0 && GrantSafety.granted(dumpRes.output, perm)
                 RootServiceResponse(
@@ -303,7 +337,7 @@ object RootServiceMain {
                 if (curUser != "0") {
                     return RootServiceResponse(ok = false, exitCode = 3, error = "当前用户为 $curUser，仅允许操作用户 0")
                 }
-                val setRes = runExec(listOf("/system/bin/appops", "set", "--user", "0", pkg, op, mode))
+                val setRes = writeExec(listOf("/system/bin/appops", "set", "--user", "0", pkg, op, mode))
                 val after = runExec(listOf("/system/bin/appops", "get", "--user", "0", pkg, op)).output.trim()
                 RootServiceResponse(
                     ok = setRes.exitCode == 0,
@@ -338,9 +372,9 @@ object RootServiceMain {
                 if (!RootServiceProtocol.isValidPackageName(pkg)) {
                     return RootServiceResponse(ok = false, exitCode = 2, error = "非法包名")
                 }
-                var res = runExec(listOf("/system/bin/cmd", "deviceidle", "whitelist", "+$pkg"))
+                var res = writeExec(listOf("/system/bin/cmd", "deviceidle", "whitelist", "+$pkg"))
                 if (res.exitCode != 0) {
-                    res = runExec(listOf("/system/bin/dumpsys", "deviceidle", "whitelist", "+$pkg"))
+                    res = writeExec(listOf("/system/bin/dumpsys", "deviceidle", "whitelist", "+$pkg"))
                 }
                 RootServiceResponse(ok = res.exitCode == 0, exitCode = res.exitCode, output = res.output)
             }
@@ -367,7 +401,7 @@ object RootServiceMain {
                 ) {
                     return RootServiceResponse(ok = false, exitCode = 2, error = "不允许写入该设置键值")
                 }
-                val res = runExec(listOf("/system/bin/settings", "--user", "0", "put", "secure", key, value))
+                val res = writeExec(listOf("/system/bin/settings", "--user", "0", "put", "secure", key, value))
                 RootServiceResponse(ok = res.exitCode == 0, exitCode = res.exitCode, output = res.output)
             }
 
@@ -477,8 +511,8 @@ object RootServiceMain {
     }
 
     internal fun buildInstallResponse(installRes: LocalShellResult, tmpCleaned: Boolean): RootServiceResponse {
-        val hasFailure = Regex("""(?im)(^|\s)Failure\b""").containsMatchIn(installRes.output)
-        val hasSuccess = Regex("""(?im)^\s*Success\s*$""").containsMatchIn(installRes.output)
+        val hasFailure = RootServiceProtocol.INSTALL_FAILURE.containsMatchIn(installRes.output)
+        val hasSuccess = RootServiceProtocol.INSTALL_SUCCESS.containsMatchIn(installRes.output)
         val ok = installRes.exitCode == 0 && hasSuccess && !hasFailure
         val conclusive = installRes.exitCode >= 0 && (ok || hasFailure)
         val uncertain = !conclusive

@@ -36,7 +36,8 @@ object AdbKeysUpdater {
         pubkeyLine: String,
         timestampMs: Long = System.currentTimeMillis(),
         applyPermissions: (File) -> Unit = ::defaultApplyPermissions,
-        atomicReplacer: (tempFile: File, targetFile: File) -> Unit = ::defaultSameDirAtomicReplace
+        atomicReplacer: (tempFile: File, targetFile: File) -> Unit = ::defaultSameDirAtomicReplace,
+        beforeWrite: () -> Unit = {}
     ): AdbKeysUpdateResult {
         val cleanLine = pubkeyLine.trim()
         if (!RootServiceProtocol.isValidAdbPubKeyLine(cleanLine)) {
@@ -56,6 +57,7 @@ object AdbKeysUpdater {
             verifiedReadback = false,
             message = "目标路径缺少父目录"
         )
+        beforeWrite()
         if (!parentDir.exists() && !parentDir.mkdirs()) {
             return AdbKeysUpdateResult(
                 succeeded = false,
@@ -82,8 +84,12 @@ object AdbKeysUpdater {
             }
             backupFile = File(parentDir, "${targetFile.name}.bak.$timestampMs")
             try {
+                beforeWrite()
                 backupFile.writeText(originalText, Charsets.UTF_8)
-                pruneOldBackups(parentDir, targetFile.name, MAX_BACKUP_COUNT)
+                pruneOldBackups(parentDir, targetFile.name, MAX_BACKUP_COUNT) {
+                    beforeWrite()
+                    it.delete() && !it.exists()
+                }
             } catch (e: IOException) {
                 return AdbKeysUpdateResult(
                     succeeded = false,
@@ -110,13 +116,18 @@ object AdbKeysUpdater {
         val tempFile = File(parentDir, "${targetFile.name}.tmp.$tmpSuffix")
         var replaced = false
         try {
+            beforeWrite()
             tempFile.writeText(finalContent, Charsets.UTF_8)
+            beforeWrite()
             applyPermissions(tempFile)
+            beforeWrite()
             atomicReplacer(tempFile, targetFile)
             replaced = true
+            beforeWrite()
             applyPermissions(targetFile)
         } catch (e: Exception) {
             tempFile.delete()
+            if (e is AuthRevokedException) throw e
             return AdbKeysUpdateResult(
                 succeeded = false,
                 backupPath = backupFile?.absolutePath,
@@ -194,6 +205,8 @@ object AdbKeysUpdater {
             backups.drop(maxBackups).forEach { old ->
                 val deleted = try {
                     deleter(old) && !old.exists()
+                } catch (e: AuthRevokedException) {
+                    throw e
                 } catch (_: Exception) {
                     false
                 }

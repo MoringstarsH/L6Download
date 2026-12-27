@@ -6,7 +6,7 @@ import org.json.JSONObject
 object RootServiceProtocol {
     const val SOCKET_NAME = "l6helper_rootsvc"
     const val PER_USER_RANGE = 100_000
-    const val PROTOCOL_VERSION = 2
+    const val PROTOCOL_VERSION = 3
     const val INSTALL_TIMEOUT_MS = 1_080_000
     val buildVersion = com.flymeauto.carhelper.BuildConfig.VERSION_CODE.toString() + "/" +
         com.flymeauto.carhelper.BuildConfig.VERSION_NAME
@@ -17,11 +17,14 @@ object RootServiceProtocol {
     fun timeout(action: String, default: Int) =
         if (action == ACTION_INSTALL_APK) maxOf(INSTALL_TIMEOUT_MS, default) else default
 
+    val INSTALL_FAILURE = Regex("""(?im)^\s*Failure\s*\[[^\r\n]+]\s*$""")
+    val INSTALL_SUCCESS = Regex("""(?im)^\s*Success\s*$""")
+
     fun installUncertain(response: RootServiceResponse): Boolean {
         if (response.data["dispatched"] == "false") return false
         if (response.data["uncertain"] == "true") return true
-        val failure = Regex("""(?im)(^|\s)Failure\b""").containsMatchIn(response.output)
-        val success = Regex("""(?im)^\s*Success\s*$""").containsMatchIn(response.output)
+        val failure = INSTALL_FAILURE.containsMatchIn(response.output)
+        val success = INSTALL_SUCCESS.containsMatchIn(response.output)
         return !failure && !(response.ok && response.exitCode == 0 && success)
     }
 
@@ -44,6 +47,18 @@ object RootServiceProtocol {
     const val ACTION_GET_SECURE_SETTING = "get_secure_setting"
     const val ACTION_PUT_SECURE_SETTING = "put_secure_setting"
     const val ACTION_SHUTDOWN = "shutdown"
+
+    internal val WRITE_ACTIONS = setOf(
+        ACTION_ENABLE_WIRELESS_ADB,
+        ACTION_INJECT_ADB_KEY,
+        ACTION_RESTART_ADBD,
+        ACTION_SET_OVERLAY,
+        ACTION_GRANT_PERMISSION,
+        ACTION_SET_APPOP,
+        ACTION_ADD_BATTERY_WHITELIST,
+        ACTION_PUT_SECURE_SETTING,
+        ACTION_INSTALL_APK
+    )
 
     private val PACKAGE_REGEX = Regex("""^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$""")
     private val PERMISSION_REGEX = Regex("""^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$""")

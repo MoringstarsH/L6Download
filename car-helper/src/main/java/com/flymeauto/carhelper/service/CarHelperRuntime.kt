@@ -70,7 +70,17 @@ class CarHelperRuntime private constructor(
     private val authManager = PairingAuthManager(
         storageFile = File(appContext.noBackupFilesDir, "paired_tokens.json")
     )
-    private val rootClient = RootServiceClient()
+    private val rootClient = RootServiceClient(restartIncompatible = {
+        RootServiceStarter.ensureStarted(appContext, it, ::appendLog)
+    })
+
+    // Snapshot before the pairing check so revocation cannot silently upgrade a stale request.
+    private fun <T> withWriteAuth(check: () -> Boolean, block: () -> T): T {
+        val epoch = authManager.currentRevocationEpoch()
+        if (!check()) throw com.flymeauto.carhelper.adb.AuthRevokedException()
+        return rootClient.withWriteAuth(epoch, authManager.revocationEpochFile, block)
+    }
+
     private val keyStore = AdbKeyMaterialStore(appContext)
     private val adbEngine = LocalTlsAdbShellEngine(
         context = appContext,
@@ -283,7 +293,7 @@ class CarHelperRuntime private constructor(
     override fun ensureAdbShell(): LocalAdbShellStatus = ensureAdbShell { true }
 
     override fun ensureAdbShell(checkAuthStillValid: () -> Boolean): LocalAdbShellStatus {
-        val st = adbEngine.ensureConnected(checkAuthStillValid)
+        val st = withWriteAuth(checkAuthStillValid) { adbEngine.ensureConnected(checkAuthStillValid) }
         refreshUiSnapshot()
         return st
     }
@@ -380,7 +390,7 @@ class CarHelperRuntime private constructor(
         mode: String,
         checkAuthStillValid: () -> Boolean
     ): OverlaySetOutcome {
-        return adbEngine.setOverlay(packageName, mode, checkAuthStillValid)
+        return withWriteAuth(checkAuthStillValid) { adbEngine.setOverlay(packageName, mode, checkAuthStillValid) }
     }
 
     override fun grantPermission(packageName: String, permission: String): PermissionGrantOutcome =
@@ -438,7 +448,7 @@ class CarHelperRuntime private constructor(
         if (!checkAuthStillValid()) {
             throw AuthRevokedException("配对凭证已撤销，已停止权限授予")
         }
-        return adbEngine.grantPermission(packageName, permission, checkAuthStillValid)
+        return withWriteAuth(checkAuthStillValid) { adbEngine.grantPermission(packageName, permission, checkAuthStillValid) }
     }
 
     override fun installApkFile(stagedApkFile: File, checkAuthStillValid: () -> Boolean): PrivilegedOpResult =
@@ -499,7 +509,7 @@ class CarHelperRuntime private constructor(
             },
             log = ::appendLog
         )
-        return engine.grantAllDeclared(manifest)
+        return withWriteAuth(checkAuthStillValid) { engine.grantAllDeclared(manifest) }
     }
 
     fun appendLog(msg: String) {
