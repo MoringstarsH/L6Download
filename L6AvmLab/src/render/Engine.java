@@ -46,9 +46,17 @@ final class Engine implements GLSurfaceView.Renderer {
   double curvature,cachedAngle=Double.NaN;
   int color;
   boolean clipped;
-  void point(FloatBuffer b,int id,boolean bird,boolean mirror,double lateral,double dist,double alpha){
-   path.point(curvature,id==3,lateral*.001,dist*.001,ground);
-   double x=2600+ground[0]*1000,y=id==2?1640-ground[1]*1000:6310+ground[1]*1000;
+  void point(FloatBuffer b,int id,boolean bird,boolean axleOrigin,double lateral,double dist,double alpha){
+   double x,y,bumperDist;
+   if(axleOrigin){
+    path.groundPoint(id==3,curvature,lateral,dist,ground);
+    x=ground[0];y=ground[1];
+    bumperDist=dist-(id==2?AckermannTrajectory.FRONT_OVERHANG_MM:AckermannTrajectory.REAR_OVERHANG_MM);
+   }else{
+    x=AckermannTrajectory.CENTER_X_MM+lateral;
+    y=id==2?AckermannTrajectory.FRONT_BUMPER_Y_MM-dist:AckermannTrajectory.REAR_BUMPER_Y_MM+dist;
+    bumperDist=dist;
+   }
    double u=(x+700)/6600,v=(y+500)/9000;
    if(!bird){
     double[] r=rot[id],t=trans[id];
@@ -57,15 +65,15 @@ final class Engine implements GLSurfaceView.Renderer {
        Math.abs(xy[0])>8||Math.abs(xy[1])>8){clipped=true;return;}
     u=xy[0]; v=xy[1];
    }
-   double fade=bird?1:Math.min(1,Math.max(0,(4500-dist)/2600));
+   double fade=bird?1:Math.min(1,Math.max(0,(4500-bumperDist)/2600));
    b.put((float)u).put((float)v).put((float)(alpha*fade)).put(color);
   }
-  void strip(FloatBuffer b,int id,boolean bird,boolean mirror,double x1,double x2,double near,double far,double opacity){
+  void strip(FloatBuffer b,int id,boolean bird,boolean axleOrigin,double x1,double x2,double near,double far,double opacity){
    for(double d=near;d<far;d+=90){
     int start=b.position();clipped=false;
     double e=Math.min(d+90,far);
-    point(b,id,bird,mirror,x1,d,opacity);point(b,id,bird,mirror,x2,d,opacity);point(b,id,bird,mirror,x2,e,opacity);
-    point(b,id,bird,mirror,x1,d,opacity);point(b,id,bird,mirror,x2,e,opacity);point(b,id,bird,mirror,x1,e,opacity);
+    point(b,id,bird,axleOrigin,x1,d,opacity);point(b,id,bird,axleOrigin,x2,d,opacity);point(b,id,bird,axleOrigin,x2,e,opacity);
+    point(b,id,bird,axleOrigin,x1,d,opacity);point(b,id,bird,axleOrigin,x2,e,opacity);point(b,id,bird,axleOrigin,x1,e,opacity);
     if(clipped)b.position(start);
    }
   }
@@ -74,19 +82,20 @@ final class Engine implements GLSurfaceView.Renderer {
    if(b==null)b=ByteBuffer.allocateDirect(110000).order(ByteOrder.nativeOrder()).asFloatBuffer();
    b.clear();
    double dynamic=curvature;
+   double overhang=id==2?AckermannTrajectory.FRONT_OVERHANG_MM:AckermannTrajectory.REAR_OVERHANG_MM;
+   double near=overhang+(bird?0:(id==2?260:440)),far=overhang+(bird?2200:4500);
    for(int sign:SIGNS){
     curvature=dynamic;color=0;
-    double near=bird?0:(id==2?260:440),far=bird?2200:4500;
-    strip(b,id,bird,mirror,690*sign,910*sign,near,far,.32);
+    strip(b,id,bird,true,690*sign,910*sign,near,far,.32);
     for(int x:TRACK_X){
      double half=bird?19:14;
-     strip(b,id,bird,mirror,(x-half)*sign,(x+half)*sign,near,far,.93);
+     strip(b,id,bird,true,(x-half)*sign,(x+half)*sign,near,far,.93);
     }
     curvature=0;
-    if(dynamic!=0)strip(b,id,bird,mirror,790*sign,822*sign,near,far,.52);
+    if(dynamic!=0)strip(b,id,bird,true,790*sign,822*sign,near,far,.52);
     for(int d:MARK_D){
      color=d==500?2:d==1000?1:0;
-     strip(b,id,bird,mirror,525*sign,940*sign,d,d+42,.97);
+     strip(b,id,bird,false,525*sign,940*sign,d,d+42,.97);
     }
    }
    curvature=dynamic;
@@ -143,9 +152,8 @@ final class Engine implements GLSurfaceView.Renderer {
   Engine(Surround host,boolean l){
    this.host=host;h=host.h;live=l;
    view=new GLSurfaceView(host);
-   coord=new CameraRigCoordinator(live);
-   rig=new CameraRig(host,host.cameras,surfaces,coord,view::requestRender,
-       ()->h.post(()->{if(!dead&&host.current==this)host.onCameraPreempted();}));
+   coord=new CameraRigCoordinator(live,host.preemptionGate);
+   rig=new CameraRig(host,host.cameras,surfaces,coord,view::requestRender);
    view.setEGLContextClientVersion(2);
    view.setRenderer(this);view.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
   }
@@ -258,13 +266,14 @@ final class Engine implements GLSurfaceView.Renderer {
     for(int i=0;i<4;i++){
      int frameEpoch=coord.consumePendingFrame(i);
      if(frameEpoch!=0){
+      int tokenForEpoch=coord.tokenForEpoch(i,frameEpoch);
       try{
        st[i].updateTexImage();st[i].getTransformMatrix(mat[i]);
-       if(coord.acceptRenderedFrame(i,frameEpoch,SystemClock.elapsedRealtime()))
+       if(coord.acceptRenderedFrame(i,frameEpoch,st[i].getTimestamp(),SystemClock.elapsedRealtime()))
         counts.incrementAndGet(i);
       }catch(RuntimeException x){
        if(!live)throw x;
-       coord.clearSeen(i);rig.textureFailed(i);
+       coord.clearSeen(i);rig.textureFailed(i,tokenForEpoch);
       }
      }
      if(coord.isRenderable(i))mask|=1<<i;

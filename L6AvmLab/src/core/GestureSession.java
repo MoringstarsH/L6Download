@@ -81,7 +81,7 @@ final class GestureSession {
             return true;
         }
         if(action==POINTER_UP){
-            fingers=0;
+            cancel();
             return true;
         }
         if(action!=MOVE||pointerCount!=fingers){

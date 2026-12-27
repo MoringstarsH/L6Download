@@ -74,6 +74,27 @@ public final class MathTest {
                 verify(value>last);last=value;
             }
         }
+        // P2-3: Ackermann ground-plane axle alignment (exact 2752 mm wheelbase + shared rear-axle ICR)
+        AckermannTrajectory ack=new AckermannTrajectory();
+        verify(Math.abs((AckermannTrajectory.REAR_AXLE_Y_MM-AckermannTrajectory.FRONT_AXLE_Y_MM)-ack.wheelbase*1000)<1e-9);
+        double[] gp=new double[2];
+        ack.groundPoint(false,0,812,AckermannTrajectory.FRONT_OVERHANG_MM,gp);
+        verify(Math.abs(gp[0]-(2600+812))<1e-9&&Math.abs(gp[1]-AckermannTrajectory.FRONT_BUMPER_Y_MM)<1e-9);
+        ack.groundPoint(true,0,-812,AckermannTrajectory.REAR_OVERHANG_MM,gp);
+        verify(Math.abs(gp[0]-(2600-812))<1e-9&&Math.abs(gp[1]-AckermannTrajectory.REAR_BUMPER_Y_MM)<1e-9);
+        for(double steer:new double[]{-360,-180,180,360}){
+            double k=ack.curvature(steer);
+            double icrX=AckermannTrajectory.CENTER_X_MM+1000.0/k;
+            double icrY=AckermannTrajectory.REAR_AXLE_Y_MM;
+            for(boolean rev:new boolean[]{false,true})for(double lat:new double[]{-812,812}){
+                ack.groundPoint(rev,k,lat,0,gp);
+                double r0=Math.hypot(gp[0]-icrX,gp[1]-icrY);
+                for(double travel:new double[]{500,959,2000,3500,5000}){
+                    ack.groundPoint(rev,k,lat,travel,gp);
+                    verify(Math.abs(Math.hypot(gp[0]-icrX,gp[1]-icrY)-r0)<1e-6);
+                }
+            }
+        }
         System.out.println("PASS "+checks+" math checks");
         System.out.println("PASS profiles, FOV, correction, axes, mirror, 1936 inverse projections");
     }

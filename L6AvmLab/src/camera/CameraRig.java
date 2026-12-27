@@ -11,24 +11,59 @@ import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 final class CameraRig {
+    // Process-level persistent daemon callback channel & independent watchdog thread.
+    // Decoupled from Activity lifetime so late HAL onOpened callbacks arriving even
+    // after a 2500 ms close timeout always execute device.close() and never leak handles.
+    private static final Object THREAD_LOCK=new Object();
+    private static HandlerThread cameraThread,timeoutThread;
+    private static Handler cameraHandler,timeoutHandler;
+
+    static Handler cameraHandler(){
+        synchronized(THREAD_LOCK){
+            if(cameraHandler==null){
+                cameraThread=new HandlerThread("AVM-Camera-Callback");
+                cameraThread.setDaemon(true);
+                cameraThread.start();
+                cameraHandler=new Handler(cameraThread.getLooper());
+            }
+            return cameraHandler;
+        }
+    }
+    static Handler timeoutHandler(){
+        synchronized(THREAD_LOCK){
+            if(timeoutHandler==null){
+                timeoutThread=new HandlerThread("AVM-Camera-Watchdog");
+                timeoutThread.setDaemon(true);
+                timeoutThread.start();
+                timeoutHandler=new Handler(timeoutThread.getLooper());
+            }
+            return timeoutHandler;
+        }
+    }
+
+    static boolean isPreemptionException(Throwable t){
+        return CameraHealth.isPreemptionCause(t,
+            x->x instanceof CameraAccessException?((CameraAccessException)x).getReason():-1);
+    }
+
     private final CameraManager manager;
-    private final Handler h;
+    private final Handler h,watchdog;
     private final Surface[] surfaces;
     private final CameraDevice[] cams=new CameraDevice[4];
     private final CameraCaptureSession[] sessions=new CameraCaptureSession[4];
-    private final Runnable redraw,onPreempted;
+    private final Runnable redraw;
     private final Runnable watcher=this::watch;
     private final Object closeToken=new Object();
     final CameraRigCoordinator coord;
     final CameraHealth[] health;
     private volatile Runnable releaseAction;
+    private volatile boolean drainTimedOut;
     private int next;
 
-    CameraRig(Context context,Handler handler,Surface[] output,CameraRigCoordinator coord,
-              Runnable redraw,Runnable onPreempted){
+    CameraRig(Context context,Handler handler,Surface[] output,CameraRigCoordinator coord,Runnable redraw){
         manager=context.getSystemService(CameraManager.class);
-        h=handler;surfaces=output;this.coord=coord;health=coord.health;
-        this.redraw=redraw;this.onPreempted=onPreempted;
+        h=handler;watchdog=timeoutHandler();surfaces=output;this.coord=coord;health=coord.health;
+        this.redraw=redraw;
     }
     static boolean available(Context context){
         CameraManager cm=context.getSystemService(CameraManager.class);
@@ -56,26 +91,40 @@ final class CameraRig {
         }
         h.postDelayed(watcher,this,250);
     }
-    void close(){close(null);}
-    void close(Runnable onReleased){
+    // Step 1 of teardown: immediately seal open gate, cancel retries, start camera close loop
+    // and independent watchdog timer BEFORE GL pause blocks the main thread.
+    void beginClose(Runnable onReleased){
         releaseAction=onReleased;
+        coord.gate.beginRigClose();
         coord.requestClose();
         h.removeCallbacksAndMessages(this);
+        watchdog.postDelayed(this::onDrainTimeout,closeToken,CameraRigCoordinator.DRAIN_TIMEOUT_MS);
         h.post(()->{
             for(int i=0;i<4;i++)release(i);
-            if(coord.canFinishRelease())finishClose();
-            else h.postDelayed(this::finishClose,closeToken,CameraRigCoordinator.DRAIN_TIMEOUT_MS);
+            if(coord.markReleaseLoopDone())finishClose();
         });
+    }
+    // Step 2 of teardown: called on main thread once GLSurfaceView.onPause() returns.
+    void onGlPaused(){
+        if(coord.markGlPaused()||(drainTimedOut&&coord.canForceReleaseOnTimeout()))finishClose();
+    }
+    private void onDrainTimeout(){
+        drainTimedOut=true;
+        if(coord.canForceReleaseOnTimeout())finishClose();
     }
     private void maybeFinishClose(){
         if(coord.canFinishRelease())finishClose();
     }
     private void finishClose(){
-        h.removeCallbacksAndMessages(closeToken);
+        watchdog.removeCallbacksAndMessages(closeToken);
         if(!coord.tryMarkReleased())return;
         Runnable action=releaseAction;
         releaseAction=null;
-        if(action!=null)action.run();
+        try{
+            if(action!=null)action.run();
+        }finally{
+            coord.gate.finishRigClose();
+        }
     }
     private void release(int i){
         CameraCaptureSession s=sessions[i];sessions[i]=null;
@@ -91,17 +140,20 @@ final class CameraRig {
         if(!coord.isStopped()&&!coord.isPreempted()&&next==i && ++next<4)
             h.postDelayed(()->open(i+1),this,0);
     }
-    void textureFailed(int i){
-        if(coord.isStopped()||coord.isPreempted())return;
-        int token=health[i].epoch;
-        h.postDelayed(()->fail(i,token),this,0);
+    void textureFailed(int i,int originalToken){
+        if(originalToken<=0||coord.isStopped()||coord.isPreempted())return;
+        h.postDelayed(()->fail(i,originalToken),this,0);
     }
     private void preemptAll(){
         if(!coord.preemptAll())return;
         h.removeCallbacksAndMessages(this);
         for(int i=0;i<4;i++)release(i);
         redraw.run();
-        if(onPreempted!=null)onPreempted.run();
+    }
+    private void handleCameraException(int i,int token,Throwable x){
+        if(coord.isStopped())return;
+        if(isPreemptionException(x))preemptAll();
+        else fail(i,token);
     }
     private void fail(int i,int token){
         long delay=coord.failChannel(i,token);
@@ -120,14 +172,22 @@ final class CameraRig {
             manager.openCamera(""+i,new CameraDevice.StateCallback(){
                 public void onDisconnected(CameraDevice c){
                     try{c.close();}catch(RuntimeException ignored){}
-                    if(settled.compareAndSet(false,true)){coord.onOpenTerminated(i);maybeFinishClose();}
+                    if(settled.compareAndSet(false,true)){
+                        coord.onOpenTerminated(i,token);
+                        maybeFinishClose();
+                    }
                     if(!coord.isStopped())preemptAll();
                 }
                 public void onError(CameraDevice c,int error){
                     try{c.close();}catch(RuntimeException ignored){}
-                    if(settled.compareAndSet(false,true)){coord.onOpenTerminated(i);maybeFinishClose();}
+                    boolean deferred=false;
+                    if(settled.compareAndSet(false,true)){
+                        deferred=coord.onOpenTerminated(i,token);
+                        maybeFinishClose();
+                    }
                     if(coord.isStopped())return;
                     if(CameraHealth.isPreemptionError(error))preemptAll();
+                    else if(deferred)h.postDelayed(()->open(i),CameraRig.this,0);
                     else fail(i,token);
                 }
                 public void onOpened(CameraDevice c){
@@ -135,6 +195,8 @@ final class CameraRig {
                     if(!valid||surfaces[i]==null||!surfaces[i].isValid()){
                         try{c.close();}catch(RuntimeException ignored){}
                         maybeFinishClose();
+                        if(!coord.isStopped()&&!coord.isPreempted()&&coord.consumeDeferredRetry(i))
+                            h.postDelayed(()->open(i),CameraRig.this,0);
                         return;
                     }
                     cams[i]=c;
@@ -150,25 +212,26 @@ final class CameraRig {
                                 try{
                                     CaptureRequest.Builder b=c.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
                                     b.addTarget(surfaces[i]);
-                                    s.setRepeatingRequest(b.build(),null,h);
-                                    if(coord.activateSession(i,token)<=0){release(i);return;}
+                                    final int activeEpoch=coord.activateSession(i,token);
+                                    if(activeEpoch<=0){release(i);return;}
+                                    s.setRepeatingRequest(b.build(),new CameraCaptureSession.CaptureCallback(){
+                                        public void onCaptureStarted(CameraCaptureSession session,CaptureRequest req,long timestamp,long frameNumber){
+                                            coord.recordCaptureStarted(i,token,activeEpoch,timestamp);
+                                        }
+                                    },h);
                                     advance(i);
-                                }catch(Exception x){fail(i,token);}
+                                }catch(Exception x){handleCameraException(i,token,x);}
                             }
                         },h);
-                    }catch(Exception x){fail(i,token);}
+                    }catch(Exception x){handleCameraException(i,token,x);}
                 }
             },h);
-        }catch(CameraAccessException x){
-            if(settled.compareAndSet(false,true)){coord.onOpenTerminated(i);maybeFinishClose();}
-            if(!coord.isStopped()){
-                int r=x.getReason();
-                if(r==CameraAccessException.CAMERA_IN_USE||r==CameraAccessException.MAX_CAMERAS_IN_USE)preemptAll();
-                else fail(i,token);
-            }
         }catch(Exception x){
-            if(settled.compareAndSet(false,true)){coord.onOpenTerminated(i);maybeFinishClose();}
-            if(!coord.isStopped())fail(i,token);
+            if(settled.compareAndSet(false,true)){
+                coord.onOpenTerminated(i,token);
+                maybeFinishClose();
+            }
+            handleCameraException(i,token,x);
         }
     }
 }

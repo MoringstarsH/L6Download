@@ -25,5 +25,11 @@ public final class VehicleState {
     }
     public int radar(int i){return radarCm[i];}
     public int[] radarCm(){return radarCm.clone();}
+    public boolean sameTelemetry(VehicleState other){
+        if(this==other)return true;
+        if(other==null||source!=other.source||gear!=other.gear)return false;
+        if(Double.compare(speedKmh,other.speedKmh)!=0||Double.compare(steeringAngleDeg,other.steeringAngleDeg)!=0)return false;
+        return Arrays.equals(radarCm,other.radarCm);
+    }
     public static VehicleState unavailable(){return new VehicleState(null,0,0,null,Source.UNAVAILABLE,0);}
 }

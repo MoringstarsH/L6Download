@@ -23,9 +23,24 @@ package cn.l6.avm;
  */
 final class HardwareVehicleSignalProviderStub implements VehicleSignalProvider {
     static final long MAX_AGE_MS=1000;
+    private volatile Runnable subscriber;
 
     @Override
     public VehicleState read(long elapsedMs){return VehicleState.unavailable();}
+
+    /** Foreground subscription hook: real hardware adapters register bus listeners here. */
+    @Override
+    public void subscribe(Runnable onUpdate){subscriber=onUpdate;}
+
+    /** Unregisters foreground bus listeners on Activity pause/destroy. */
+    @Override
+    public void unsubscribe(){subscriber=null;}
+
+    /** Called by future hardware adapters whenever gear, speed, steering, or radar changes. */
+    void notifyChanged(){
+        Runnable cb=subscriber;
+        if(cb!=null)cb.run();
+    }
 
     /** Rejects null, future, or stale ({@code > 1000 ms}) vehicle signal snapshots. */
     static VehicleState fresh(VehicleState state,long now){

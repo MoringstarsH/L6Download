@@ -134,6 +134,25 @@ final class SystemTest {
         p.gear=VehicleState.Gear.R;p.speed=30;
         link.update(p.read(8300),8300,false,false,15,true);
         link.update(p.read(12500),12500,false,false,15,true);check(link.view==-1&&!link.standby);
+        // P2-1: independent P-gear auto standby works even when gear-view switch is OFF
+        p.gear=VehicleState.Gear.P;p.speed=0;
+        link.update(p.read(13000),13000,false,false,15,true);check(!link.standby);
+        link.update(p.read(15999),15999,false,false,15,true);check(!link.standby);
+        link.update(p.read(16000),16000,false,false,15,true);check(link.standby&&link.view==-1);
+        link.manual();link.update(p.read(16100),16100,false,false,15,true);check(!link.standby);
+        // P2-2: telemetry-only changes (steering or radar) detected + foreground hardware hook
+        VehicleState baseHw=new VehicleState(VehicleState.Gear.D,0,0,new int[]{180,180,180,180,180,180,180,180},VehicleState.Source.HARDWARE,100);
+        VehicleState sameHw=new VehicleState(VehicleState.Gear.D,0,0,new int[]{180,180,180,180,180,180,180,180},VehicleState.Source.HARDWARE,200);
+        VehicleState steerOnly=new VehicleState(VehicleState.Gear.D,0,45,new int[]{180,180,180,180,180,180,180,180},VehicleState.Source.HARDWARE,200);
+        VehicleState radarOnly=new VehicleState(VehicleState.Gear.D,0,0,new int[]{180,180,180,180,180,180,35,180},VehicleState.Source.HARDWARE,200);
+        check(baseHw.sameTelemetry(sameHw));
+        check(!baseHw.sameTelemetry(steerOnly));
+        check(!baseHw.sameTelemetry(radarOnly));
+        final int[] hwEvents={0};
+        HardwareVehicleSignalProviderStub stub=new HardwareVehicleSignalProviderStub();
+        stub.subscribe(()->hwEvents[0]++);
+        stub.notifyChanged();check(hwEvents[0]==1);
+        stub.unsubscribe();stub.notifyChanged();check(hwEvents[0]==1);
         VehicleState s=p.read(1);int[] radar=s.radarCm();radar[0]=29;check(s.radar(0)==180);
         check(Radar.nearest(VehicleState.unavailable())==-1);
         int[] levels={-1,-1,3,3,2,2,1,1,0,0,-1};
@@ -154,19 +173,19 @@ final class SystemTest {
         check(new VehicleState(VehicleState.Gear.D,10,Double.POSITIVE_INFINITY,null,VehicleState.Source.HARDWARE,100).source==VehicleState.Source.UNAVAILABLE);
     }
     static void inFlightOpenDrain(){
-        CameraRigCoordinator coord=new CameraRigCoordinator(true);
+        PreemptionGate gate=new PreemptionGate();
+        CameraRigCoordinator coord=new CameraRigCoordinator(true,gate);
         int t0=coord.beginOpen(0,100);
         int t1=coord.beginOpen(1,110);
         check(t0>0&&t1>0&&coord.inFlightCount()==2&&coord.opening[0]&&coord.opening[1]);
-        // stop/close while openCamera() is still in-flight must NOT release immediately
+        // P1-2: stop/close seals gate before GL pause & camera release loop finish
         check(!coord.requestClose());
         check(coord.isStopped()&&!coord.canFinishRelease());
         check(coord.beginOpen(2,120)==-1);
         check(!coord.awaitInFlightDrained(25));
-        // Late onOpened on channel 0 must be rejected so caller immediately closes CameraDevice
+        // P1-1: even if late opens arrive and GL pauses, release MUST wait for releaseLoopDone
         check(!coord.onOpenArrived(0,t0));
         check(coord.inFlightCount()==1&&!coord.opening[0]&&!coord.canFinishRelease());
-        // Late onOpened arriving asynchronously on channel 1 completes the drain
         Thread late=new Thread(()->{
             try{Thread.sleep(20);}catch(InterruptedException ignored){}
             check(!coord.onOpenArrived(1,t1));
@@ -174,71 +193,138 @@ final class SystemTest {
         late.start();
         check(coord.awaitInFlightDrained(500));
         try{late.join(500);}catch(InterruptedException ignored){}
-        check(coord.inFlightCount()==0&&!coord.opening[1]&&coord.canFinishRelease());
+        check(coord.inFlightCount()==0&&!coord.opening[1]);
+        check(!coord.canFinishRelease()); // glPaused=false, releaseLoopDone=false
+        check(!coord.markGlPaused());    // releaseLoopDone still false!
+        check(coord.markReleaseLoopDone()); // now both true and inFlight==0
         check(coord.tryMarkReleased());
         check(!coord.tryMarkReleased());
         check(!coord.canFinishRelease());
+        // P0-3: post-timeout release still lets late onOpened close leaked CameraDevice
+        CameraRigCoordinator timedOut=new CameraRigCoordinator(true,gate);
+        int hungTok=timedOut.beginOpen(0,200);
+        timedOut.requestClose();
+        timedOut.markGlPaused();
+        check(!timedOut.canFinishRelease()&&timedOut.canForceReleaseOnTimeout());
+        check(timedOut.tryMarkReleased()); // released after 2500ms watchdog timeout
+        // Late HAL callback arrives AFTER timeout on persistent process callback thread
+        check(!timedOut.onOpenArrived(0,hungTok));
+        check(timedOut.inFlightCount()==0&&!timedOut.hasPendingOpen(0));
     }
     static void preemptionYield(){
         check(CameraHealth.isPreemptionError(CameraHealth.ERROR_CAMERA_IN_USE));
         check(CameraHealth.isPreemptionError(CameraHealth.ERROR_MAX_CAMERAS_IN_USE));
         check(!CameraHealth.isPreemptionError(3)&&!CameraHealth.isPreemptionError(4)&&!CameraHealth.isPreemptionError(5));
-        CameraRigCoordinator coord=new CameraRigCoordinator(true);
+        // P0-1: wrapped CameraAccessException cause classification (DISCONNECTED / IN_USE / MAX_IN_USE)
+        for(int reason:new int[]{CameraHealth.ACCESS_CAMERA_DISCONNECTED,CameraHealth.ACCESS_CAMERA_IN_USE,CameraHealth.ACCESS_MAX_CAMERAS_IN_USE}){
+            RuntimeException leaf=new RuntimeException("reason:"+reason);
+            RuntimeException wrapped=new RuntimeException("outer",leaf);
+            check(CameraHealth.isPreemptionCause(wrapped,t->t==leaf?reason:-1));
+        }
+        RuntimeException recoverable=new RuntimeException("outer",new RuntimeException("other"));
+        check(!CameraHealth.isPreemptionCause(recoverable,t->3)); // CAMERA_ERROR is not preemption
+
+        // P0-2: process-level PreemptionGate survives Engine teardown, onPause, standby, Activity rebuild
+        PreemptionGate gate=new PreemptionGate();
+        final int[] uiNotified={0};
+        gate.setListener(()->uiNotified[0]++);
+        CameraRigCoordinator coord=new CameraRigCoordinator(true,gate);
         int t0=coord.beginOpen(0,100);check(coord.onOpenArrived(0,t0));
         int e0=coord.activateSession(0,t0);check(e0>0);
-        check(coord.onFrameAvailable(0)&&coord.acceptRenderedFrame(0,coord.consumePendingFrame(0),120));
+        coord.recordCaptureStarted(0,t0,e0,1_000_000L);
+        check(coord.onFrameAvailable(0)&&coord.acceptRenderedFrame(0,coord.consumePendingFrame(0),1_000_000L,120));
         coord.health[0].frame(120);check(coord.isRenderable(0));
         int t1=coord.beginOpen(1,130);check(coord.onOpenArrived(1,t1));
         int t2=coord.beginOpen(2,140); // still in-flight
         check(coord.inFlightCount()==1);
-        // Any channel disconnected / IN_USE / MAX_CAMERAS_IN_USE preempts the whole group
         check(coord.preemptAll());
         check(!coord.preemptAll());
-        check(coord.isPreempted());
+        check(coord.isPreempted()&&gate.isPreempted()&&uiNotified[0]==1);
         for(int i=0;i<4;i++){
             check(coord.health[i].status==CameraHealth.Status.PREEMPTED);
             check(!coord.health[i].exhausted&&!coord.isRenderable(i)&&coord.seen(i)==0);
         }
-        // Further opens, retries, and stale frames are all blocked; late open is immediately rejected
         check(coord.beginOpen(3,150)==-1);
         check(coord.failChannel(0,t0)==-2);
         check(!coord.onOpenArrived(2,t2)&&coord.inFlightCount()==0);
         coord.health[0].frame(200);
         check(coord.health[0].status==CameraHealth.Status.PREEMPTED);
-        // Only manual recovery (new coordinator instance) restarts opening
-        CameraRigCoordinator manualRecovery=new CameraRigCoordinator(true);
+        // Simulate onPause/rebuild: a brand-new Engine/Coordinator CANNOT auto-reopen while gate is latched
+        CameraRigCoordinator rebuilt=new CameraRigCoordinator(true,gate);
+        check(rebuilt.isPreempted()&&rebuilt.beginOpen(0,250)==-1);
+        // Only explicit user manual recovery clears the gate and advances generation
+        int genAfter=gate.clearForManualRecovery();
+        check(!gate.isPreempted()&&genAfter>rebuilt.gateGeneration);
+        check(rebuilt.isPreempted()); // stale coordinator bound to old generation stays blocked
+        CameraRigCoordinator manualRecovery=new CameraRigCoordinator(true,gate);
         int freshTok=manualRecovery.beginOpen(0,300);
         check(freshTok>0&&manualRecovery.onOpenArrived(0,freshTok));
+
+        // P1-3: per-ID pending open guard + cross-group handoff serialization
+        int pendingTok=manualRecovery.beginOpen(1,310);
+        check(pendingTok>0&&manualRecovery.hasPendingOpen(1));
+        // Watch timeout expires channel 1 while openCamera(1) has NOT returned yet
+        check(manualRecovery.failChannel(1,pendingTok)==500);
+        // Duplicate openCamera(1) is blocked and deferred instead of self-triggering IN_USE
+        check(manualRecovery.beginOpen(1,820)==-1);
+        check(!manualRecovery.onOpenArrived(1,pendingTok)); // late open returns -> rejected & cleared
+        check(!manualRecovery.hasPendingOpen(1)&&manualRecovery.consumeDeferredRetry(1));
+        int retryTok=manualRecovery.beginOpen(1,830);
+        check(retryTok>0&&manualRecovery.onOpenArrived(1,retryTok));
+        // Cross-group handoff serialization
+        final int[] started={0};
+        gate.beginRigClose();
+        check(gate.isHandoffBusy());
+        gate.runWhenClosed(()->started[0]++);
+        check(started[0]==0);
+        gate.finishRigClose();
+        check(!gate.isHandoffBusy()&&started[0]==1);
     }
     static void frameEpochIsolation(){
-        CameraRigCoordinator coord=new CameraRigCoordinator(true);
+        PreemptionGate gate=new PreemptionGate();
+        CameraRigCoordinator coord=new CameraRigCoordinator(true,gate);
         int t1=coord.beginOpen(0,100);check(coord.onOpenArrived(0,t1));
         // Frame before session activation is drained as -1 and never marks seen/renderable
         check(coord.onFrameAvailable(0));
         int pre=coord.consumePendingFrame(0);
-        check(pre==-1&&!coord.acceptRenderedFrame(0,pre,110)&&coord.seen(0)==0&&!coord.isRenderable(0));
-        // Activate session 1 -> frames with epoch e1 are accepted
+        check(pre==-1&&!coord.acceptRenderedFrame(0,pre,500_000L,110)&&coord.seen(0)==0&&!coord.isRenderable(0));
+        // Activate session 1 -> before onCaptureStarted, any buffered old frame is rejected
         int e1=coord.activateSession(0,t1);check(e1>0);
         check(coord.onFrameAvailable(0));
+        int fPreCap=coord.consumePendingFrame(0);
+        check(fPreCap==e1&&!coord.acceptRenderedFrame(0,fPreCap,900_000L,140)&&coord.seen(0)==0);
+        // P1-4: session 1 onCaptureStarted latches first frame timestamp (1_000_000 ns)
+        coord.recordCaptureStarted(0,t1,e1,1_000_000L);
+        check(coord.onFrameAvailable(0));
+        int fOldTs=coord.consumePendingFrame(0);
+        check(!coord.acceptRenderedFrame(0,fOldTs,999_999L,145)&&coord.seen(0)==0); // older than first capture!
+        check(coord.onFrameAvailable(0));
         int f1=coord.consumePendingFrame(0);
-        check(f1==e1&&coord.acceptRenderedFrame(0,f1,150)&&coord.seen(0)==150&&coord.isRenderable(0));
+        check(coord.tokenForEpoch(0,f1)==t1);
+        check(f1==e1&&coord.acceptRenderedFrame(0,f1,1_000_000L,150)&&coord.seen(0)==150&&coord.isRenderable(0));
         // Channel fails -> epoch invalidated, seen cleared, late e1 frame rejected
         check(coord.failChannel(0,t1)==500);
         check(coord.seen(0)==0&&!coord.isRenderable(0));
-        check(!coord.acceptRenderedFrame(0,e1,160)&&coord.seen(0)==0);
-        // Reconnect session 2 -> monotonic epoch e2 > e1; stale e1 frame still rejected after activation
+        check(!coord.acceptRenderedFrame(0,e1,1_100_000L,160)&&coord.seen(0)==0);
+        // Reconnect session 2 -> monotonic epoch e2 > e1; old capture ts & old token rejected
         int t2=coord.beginOpen(0,700);check(coord.onOpenArrived(0,t2));
         int e2=coord.activateSession(0,t2);check(e2>e1);
-        check(!coord.acceptRenderedFrame(0,e1,710)&&coord.seen(0)==0&&!coord.isRenderable(0));
-        // Only a frame arriving after session 2 activation sets seen and renders
+        coord.recordCaptureStarted(0,t2,e2,2_000_000L);
+        // Stale exception carrying old token t1 must NOT harm active session t2!
+        check(coord.failChannel(0,t1)==-2&&coord.isSessionValid(0,t2));
+        // Queued old-session frame with timestamp < 2_000_000 ns is rejected even with e2
+        check(coord.onFrameAvailable(0));
+        int fStaleTs=coord.consumePendingFrame(0);
+        check(!coord.acceptRenderedFrame(0,fStaleTs,1_500_000L,710)&&coord.seen(0)==0&&!coord.isRenderable(0));
+        // Frame with timestamp >= session 2 first capture sets seen and renders
         check(coord.onFrameAvailable(0));
         int f2=coord.consumePendingFrame(0);
-        check(f2==e2&&coord.acceptRenderedFrame(0,f2,720)&&coord.seen(0)==720&&coord.isRenderable(0));
-        // Sample mode starts active on epoch 1
-        CameraRigCoordinator sample=new CameraRigCoordinator(false);
+        check(f2==e2&&coord.acceptRenderedFrame(0,f2,2_000_000L,720)&&coord.seen(0)==720&&coord.isRenderable(0));
+        // Sample mode starts active on epoch 1 with no capture-timestamp floor
+        CameraRigCoordinator sample=new CameraRigCoordinator(false,gate);
         check(sample.onFrameAvailable(3));
         int sf=sample.consumePendingFrame(3);
-        check(sf==1&&sample.acceptRenderedFrame(3,sf,10)&&sample.isRenderable(3));
+        check(sf==1&&sample.acceptRenderedFrame(3,sf,0L,10)&&sample.isRenderable(3));
     }
     static void gestureLockAndCancel(){
         final int[] swipes={0,-1};
@@ -258,7 +344,6 @@ final class SystemTest {
         check(g.onEvent(GestureSession.DOWN,1,720,400,0,1440,1920,110,true,2,saved[2],sink));
         check(g.onEvent(GestureSession.MOVE,1,900,300,0,1440,1920,110,true,2,saved[2],sink));
         check(tuneCalls[0]==1&&tuneCalls[1]==2);
-        // Mid-drag drawer closes (tuning becomes false)
         check(g.onEvent(GestureSession.MOVE,1,1200,400,0,1440,1920,110,false,2,saved[2],sink));
         check(g.onEvent(GestureSession.UP,1,1300,400,0,1440,1920,110,false,2,saved[2],sink));
         check(swipes[0]==0&&tuneCalls[0]==1&&g.cancelled);
@@ -266,14 +351,29 @@ final class SystemTest {
         check(g.onEvent(GestureSession.DOWN,1,300,400,0,1440,1920,110,false,2,saved[2],sink));
         check(g.onEvent(GestureSession.UP,1,900,400,0,1440,1920,110,false,2,saved[2],sink));
         check(swipes[0]==1&&swipes[1]==0);
-        // Case 2: active camera changes mid-drag in tuning mode -> must NOT write old camera baseline to new camera
+        // Case 2: active camera changes mid-drag in tuning mode -> must NOT write old baseline to new camera
         CameraTuningProfile rearBefore=saved[3];
         int tunesBefore=tuneCalls[0];
         check(g.onEvent(GestureSession.DOWN,1,720,400,0,1440,1920,110,true,2,saved[2],sink));
         check(g.onEvent(GestureSession.MOVE,1,920,320,0,1440,1920,110,true,3,saved[3],sink));
         check(g.onEvent(GestureSession.UP,1,950,300,0,1440,1920,110,true,3,saved[3],sink));
         check(tuneCalls[0]==tunesBefore&&saved[3]==rearBefore&&g.cancelled);
-        // Case 3: explicit cancelActiveGesture() during swipe prevents swipe on UP
+        // Case 3: P1-5 pinch POINTER_UP immediately cancels -> 2 subsequent single-finger MOVEs write NOTHING
+        int yawBeforePinch=saved[2].get(CameraTuningProfile.YAW);
+        int pitchBeforePinch=saved[2].get(CameraTuningProfile.PITCH);
+        check(g.onEvent(GestureSession.DOWN,1,720,400,0,1440,1920,110,true,2,saved[2],sink));
+        check(g.onEvent(GestureSession.POINTER_DOWN,2,720,400,200,1440,1920,110,true,2,saved[2],sink));
+        check(g.onEvent(GestureSession.MOVE,2,720,400,260,1440,1920,110,true,2,saved[2],sink));
+        int tunesAfterPinch=tuneCalls[0];
+        check(g.onEvent(GestureSession.POINTER_UP,2,720,400,260,1440,1920,110,true,2,saved[2],sink));
+        check(g.cancelled);
+        check(g.onEvent(GestureSession.MOVE,1,950,250,0,1440,1920,110,true,2,saved[2],sink));
+        check(g.onEvent(GestureSession.MOVE,1,1100,180,0,1440,1920,110,true,2,saved[2],sink));
+        check(g.onEvent(GestureSession.UP,1,1100,180,0,1440,1920,110,true,2,saved[2],sink));
+        check(tuneCalls[0]==tunesAfterPinch);
+        check(saved[2].get(CameraTuningProfile.YAW)==yawBeforePinch);
+        check(saved[2].get(CameraTuningProfile.PITCH)==pitchBeforePinch);
+        // Case 4: explicit cancel() during swipe prevents swipe on UP
         check(g.onEvent(GestureSession.DOWN,1,900,400,0,1440,1920,110,false,3,saved[3],sink));
         g.cancel();
         check(g.onEvent(GestureSession.UP,1,200,400,0,1440,1920,110,false,3,saved[3],sink));

@@ -32,7 +32,7 @@ final class VehicleLinkageController {
         if(speed&&s.speedKmh>threshold){
             if(fastSince<0)fastSince=now;
         }else{fastSince=-1;ignoreSpeed=false;}
-        if(gear&&park&&s.gear==P){
+        if(park&&s.gear==P){
             if(parkSince<0)parkSince=now;
         }else{parkSince=-1;ignorePark=false;}
         standby=(!ignoreSpeed&&fastSince>=0&&now-fastSince>=1500)

@@ -5,8 +5,9 @@ import android.graphics.*;
 import android.view.View;
 
 // Coordinates use the same 6600 x 9000 ground plane as the factory bird view.
+// Wheel centres sit at y = +/-1376 mm (exact 2752 mm wheelbase around vehicle centre).
 final class Vehicle extends View {
-    static final int[] SIDES={-1,1}, WHEEL_Y={-1510,1440};
+    static final int[] SIDES={-1,1}, WHEEL_Y={-1376,1376};
     final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
     final Path body=new Path(), frontGlass=new Path(), rearGlass=new Path();
     final Shader bodyShader, frontGlassShader, rearGlassShader;
