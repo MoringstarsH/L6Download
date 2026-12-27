@@ -6,3 +6,12 @@ build/
 *.log
 *.err
 __pycache__/
+screenshots/
+*.png
+*.webp
+*.class
+*.dex
+*.jar
+*.mp4
+*.jpg
+*.jpeg

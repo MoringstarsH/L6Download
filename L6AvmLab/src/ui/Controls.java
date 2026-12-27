@@ -1,0 +1,220 @@
+package cn.l6.avm;
+
+import android.content.res.ColorStateList;
+import android.graphics.drawable.GradientDrawable;
+import android.util.TypedValue;
+import android.view.*;
+import android.widget.*;
+import static cn.l6.avm.CameraTuningProfile.*;
+
+final class Controls extends FrameLayout {
+    static final int BLUE=0xff38bdf8, AMBER=0xfff59e0b, WHITE=0xfff5f8fd, DARK=0xb9141c26;
+    static final String[] DIRECTIONS={"左视","右视","前视","后视"};
+    static final String[] AXES={"广角视野","畸变修正","上下俯仰","左右偏航","画面旋转","水平平移","垂直平移"};
+    static final int[] ORDER={2,3,0,1}, PRESETS={105,130,140};
+    static final String[] LENSES={"标准","广角","超广角"};
+    final Surround host;
+    final State state;
+    final TextView[] values=new TextView[7], presets=new TextView[3];
+    final SeekBar[] bars=new SeekBar[7];
+    TextView title,badge,lines,mirror,diagnosis;
+    DirectionDial dial;
+    View panel;
+    boolean tuning,advanced;
+    String mode="正在连接…",fps="";
+    int unit;
+    Controls(Surround host){
+        super(host);
+        this.host=host; state=host.state;
+        setOnTouchListener(new TuningGesture(this));
+    }
+    CameraTuningProfile profile(){return state.profiles[state.id];}
+    GradientDrawable box(int color){
+        GradientDrawable bg=new GradientDrawable();
+        bg.setColor(color);bg.setCornerRadius(unit*.28f);
+        return bg;
+    }
+    TextView label(String text,int color){
+        TextView v=new TextView(host);
+        v.setText(text);v.setGravity(Gravity.CENTER);v.setTextColor(color);
+        v.setTextSize(TypedValue.COMPLEX_UNIT_PX,unit*.33f);
+        return v;
+    }
+    void highlight(TextView v,boolean active){
+        v.setTextColor(active?0xff051320:WHITE);
+        v.setBackground(box(active?BLUE:DARK));
+    }
+    TextView button(String text,Runnable action){
+        TextView v=label(text,WHITE);highlight(v,false);
+        v.setOnClickListener(b->action.run());
+        return v;
+    }
+    void place(View v,int x,int y,int w,int h){
+        LayoutParams p=new LayoutParams(w,h);
+        p.leftMargin=x;p.topMargin=y;addView(v,p);
+    }
+    void cell(LinearLayout row,View v,float weight){
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-1,weight);
+        p.setMargins(unit/24,unit/24,unit/24,unit/24);row.addView(v,p);
+    }
+    LinearLayout row(LinearLayout column,int height){
+        LinearLayout l=new LinearLayout(host);
+        column.addView(l,new LinearLayout.LayoutParams(-1,height,height==0?1:0));
+        return l;
+    }
+    protected void onSizeChanged(int w,int h,int oldW,int oldH){
+        if(w==0||h==0)return;
+        removeAllViews();panel=null;tuning=false;
+        unit=Math.max(1,Math.min(w/13,h/17));
+        int u=unit, edge=Math.round(h*.54f);
+        dial=new DirectionDial(this);place(dial,u/4,u/4,5*u/2,5*u/2);
+        title=label("",WHITE);title.setBackground(box(DARK));
+        place(title,w/2-u,u/5,2*u,u*4/5);
+        place(button("◎ 调镜头",this::drawer),w-u*4,u/5,u*2,u);
+        place(button("⚙ 设置",this::settings),w-u*19/10,u/5,u*17/10,u);
+        badge=label("",AMBER);badge.setBackground(box(DARK));
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_PX,u*.27f);
+        place(badge,w/2-u*2,u*11/10,4*u,u*3/5);
+        LinearLayout strip=new LinearLayout(host);
+        place(strip,u/6,edge,w-u/3,u);
+        for(int i=0;i<3;i++){
+            final int k=i;
+            presets[i]=button(LENSES[i],()->change(FOV,PRESETS[k]));
+            cell(strip,presets[i],1);
+        }
+        lines=button("",()->{state.guides=!state.guides;refresh();});
+        mirror=button("",()->{state.flip=!state.flip;refresh();});
+        cell(strip,lines,1.4f);cell(strip,mirror,1.5f);
+        for(int i=0;i<2;i++){
+            final int id=i;
+            View side=new View(host);side.setOnClickListener(v->select(id));
+            place(side,i==0?0:w*63/100,edge+u,w*37/100,h-edge-u);
+        }
+        status(mode,fps);refresh();
+    }
+    void status(String m,String f){
+        mode=m;fps=f;
+        if(badge!=null){
+            badge.setText(mode);
+            badge.setTextColor(mode.equals("四路实时")?BLUE:AMBER);
+        }
+        if(diagnosis!=null)diagnosis.setText(mode+"\n"+fps);
+    }
+    void select(int id){
+        state.id=id;
+        if(tuning)drawer();
+        refresh();
+    }
+    void change(int a,int tick){update(profile().with(a,tick));}
+    void update(CameraTuningProfile p){
+        state.save(state.id,p);
+        refresh();
+    }
+    void refresh(){
+        state.publish();
+        if(host.current!=null)host.current.view.requestRender();
+        title.setText(DIRECTIONS[state.id]);dial.invalidate();
+        lines.setText(state.guides?"参考线 开":"参考线 关");
+        lines.setTextColor(state.guides?AMBER:WHITE);
+        mirror.setText(state.flip?"后视镜像 开":"后视镜像 关");
+        for(int i=0;i<3;i++)highlight(presets[i],profile().get(0)==PRESETS[i]);
+        for(int a=0;a<7;a++)if(bars[a]!=null){
+            bars[a].setProgress(profile().get(a)-min(a));
+            values[a].setText(profile().display(a));
+        }
+    }
+    boolean dismissPanel(){
+        if(panel==null)return false;
+        removeView(panel); panel=null;tuning=false;diagnosis=null;
+        java.util.Arrays.fill(bars,null);java.util.Arrays.fill(values,null);
+        return true;
+    }
+    void drawer(){
+        dismissPanel();tuning=true;
+        LinearLayout col=new LinearLayout(host);col.setOrientation(LinearLayout.VERTICAL);
+        col.setBackground(box(0xe010161e));col.setClickable(true);
+        int h=Math.round(getHeight()*.38f);
+        panel=col;place(col,0,getHeight()-h,getWidth(),h);
+        LinearLayout tabs=row(col,0);
+        for(int id:ORDER){
+            TextView v=button(id<2?(id==0?"左轮侧":"右轮侧"):DIRECTIONS[id],()->select(id));
+            highlight(v,id==state.id);cell(tabs,v,1);
+        }
+        LinearLayout pages=row(col,0);
+        for(int i=0;i<2;i++){
+            boolean multi=i==1;
+            TextView v=button(multi?"多轴位置":"常用",()->{advanced=multi;drawer();});
+            highlight(v,multi==advanced);cell(pages,v,1);
+        }
+        for(int a=advanced?3:0;a<(advanced?7:3);a++)slider(row(col,0),a);
+        LinearLayout footer=row(col,0);
+        cell(footer,button("还原当前视角默认",()->update(CameraTuningProfile.defaults())),1);
+        TextView done=button("完成",this::dismissPanel);highlight(done,true);cell(footer,done,1);
+        refresh();
+    }
+    void slider(LinearLayout row,int a){
+        cell(row,label(AXES[a],WHITE),2);
+        cell(row,button("−",()->change(a,profile().get(a)-1)),1);
+        SeekBar bar=bars[a]=new SeekBar(host);
+        bar.setMax(range(a));bar.setThumbTintList(ColorStateList.valueOf(BLUE));
+        bar.setProgressTintList(ColorStateList.valueOf(BLUE));
+        bar.setContentDescription(AXES[a]);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar b,int p,boolean user){if(user)change(a,p+min(a));}
+            public void onStartTrackingTouch(SeekBar b){}
+            public void onStopTrackingTouch(SeekBar b){}
+        });
+        cell(row,bar,6);cell(row,button("+",()->change(a,profile().get(a)+1)),1);
+        cell(row,values[a]=label("",BLUE),1.6f);
+    }
+    void settings(){
+        dismissPanel();
+        FrameLayout shade=new FrameLayout(host);
+        shade.setBackgroundColor(0x70000000);shade.setOnClickListener(v->dismissPanel());
+        panel=shade;addView(shade);
+        ScrollView scroll=new ScrollView(host);
+        scroll.setBackgroundColor(0xf211171f);scroll.setClickable(true);
+        shade.addView(scroll,new LayoutParams(getWidth()*3/4,-1,Gravity.RIGHT));
+        LinearLayout col=new LinearLayout(host);col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(unit/5,unit/4,unit/5,unit/4);scroll.addView(col);
+        cell(row(col,unit),button("设置中心     × 关闭",this::dismissPanel),1);
+        col.addView(label("画面与默认偏好",BLUE),-1,unit);
+        int start=state.prefs.getInt("start",3),f=state.prefs.getInt("preset",0);
+        LinearLayout views=row(col,unit);cell(views,label("启动",WHITE),1);
+        for(int id:ORDER){
+            TextView v=button(DIRECTIONS[id],()->{state.prefs.edit().putInt("start",id).apply();settings();});
+            highlight(v,start==id);cell(views,v,1);
+        }
+        LinearLayout lens=row(col,unit);cell(lens,label("视野",WHITE),1);
+        for(int i=-1;i<3;i++){
+            int value=i<0?0:PRESETS[i];
+            TextView v=button(i<0?"记忆":LENSES[i],()->{state.prefs.edit().putInt("preset",value).apply();settings();});
+            highlight(v,f==value);cell(lens,v,1);
+        }
+        toggle(col,"flip","默认后视镜像",true);
+        toggle(col,"guides","默认静态参考线",true);
+        col.addView(label("静态线未经实车校准，仅作示意，不能用于测距。",AMBER),-1,unit);
+        col.addView(label("镜头参数管理",BLUE),-1,unit);
+        for(int id:ORDER){
+            CameraTuningProfile p=state.profiles[id];
+            String text=DIRECTIONS[id]+"   "+p.display(0)+"   修正 "+p.display(1)+"   俯仰 "+p.display(2)
+                +"\n偏航 "+p.display(3)+"   旋转 "+p.display(4)+"   X "+p.display(5)+"   Y "+p.display(6);
+            col.addView(label(text,WHITE),-1,unit*6/5);
+        }
+        cell(row(col,unit),button("还原全部四路镜头默认参数",()->{
+            for(int i=0;i<4;i++)state.save(i,CameraTuningProfile.defaults());
+            state.prefs.edit().remove("preset").apply();refresh();settings();
+        }),1);
+        col.addView(label("系统状态与诊断   ·   v0.5.0",BLUE),-1,unit);
+        col.addView(diagnosis=label("",WHITE),-1,unit*3/2);status(mode,fps);
+        cell(row(col,unit),button("重新连接四路相机",()->{host.asked=false;host.connect();}),1);
+        col.addView(label("保留原厂倒车影像兜底，不修改系统。",AMBER),-1,unit);
+    }
+    void toggle(LinearLayout col,String key,String text,boolean def){
+        boolean value=state.prefs.getBoolean(key,def);
+        TextView b=button(text+(value?"   开":"   关"),()->{
+            state.prefs.edit().putBoolean(key,!value).apply();settings();
+        });
+        b.setTextColor(value?BLUE:WHITE);cell(row(col,unit),b,1);
+    }
+}

@@ -1,0 +1,41 @@
+package cn.l6.avm;
+
+import android.content.SharedPreferences;
+
+final class State {
+    final SharedPreferences prefs;
+    final CameraTuningProfile[] profiles=new CameraTuningProfile[4];
+    int id;
+    boolean flip,guides;
+    volatile Snapshot frame;
+
+    State(SharedPreferences prefs){
+        this.prefs=prefs;
+        id=prefs.getInt("start",3);
+        flip=prefs.getBoolean("flip",true);
+        guides=prefs.getBoolean("guides",true);
+        for(int i=0;i<4;i++){
+            CameraTuningProfile p=CameraTuningProfile.defaults();
+            for(int a=0;a<7;a++)p=p.with(a,prefs.getInt(i+"/"+a,p.get(a)));
+            profiles[i]=p;
+        }
+        int f=prefs.getInt("preset",0);
+        if(f!=0)profiles[id]=profiles[id].with(0,f);
+        publish();
+    }
+    void save(int i,CameraTuningProfile profile){
+        profiles[i]=profile;
+        SharedPreferences.Editor e=prefs.edit();
+        for(int a=0;a<7;a++)e.putInt(i+"/"+a,profile.get(a));
+        e.apply();
+    }
+    void publish(){frame=new Snapshot(this);}
+    static final class Snapshot {
+        final int id;
+        final boolean flip,guides;
+        final CameraTuningProfile profile;
+        Snapshot(State s){
+            id=s.id; flip=s.flip; guides=s.guides; profile=s.profiles[id];
+        }
+    }
+}

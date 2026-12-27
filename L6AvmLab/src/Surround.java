@@ -1,0 +1,83 @@
+package cn.l6.avm;
+
+import android.app.Activity;
+import android.os.*;
+import android.view.*;
+import android.widget.FrameLayout;
+
+public class Surround extends Activity {
+    final Handler h=new Handler(Looper.getMainLooper());
+    FrameLayout stage;
+    Controls ui;
+    Engine current;
+    State state;
+    boolean foreground,waiting,asked;
+
+    public void onCreate(Bundle b){
+        super.onCreate(b);
+        state=new State(getSharedPreferences("avm",MODE_PRIVATE));
+        stage=new FrameLayout(this);
+        stage.setBackgroundColor(0xff07090c);
+        setContentView(stage);
+        ui=new Controls(this);
+        stage.addView(ui);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+    protected void onResume(){
+        super.onResume();
+        foreground=true;
+        WindowInsetsController c=getWindow().getInsetsController();
+        if(c!=null){
+            c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            c.hide(WindowInsets.Type.systemBars());
+        }
+        connect();
+    }
+    void connect(){
+        if(!foreground||waiting)return;
+        boolean available=CameraRig.available(this);
+        boolean granted=checkSelfPermission(android.Manifest.permission.CAMERA)==0;
+        if(available&&!granted&&!asked){
+            waiting=asked=true;
+            requestPermissions(new String[]{android.Manifest.permission.CAMERA},9);
+            return;
+        }
+        start(available&&granted);
+    }
+    public void onRequestPermissionsResult(int code,String[] names,int[] grants){
+        super.onRequestPermissionsResult(code,names,grants);
+        if(code==9){waiting=false;connect();}
+    }
+    void start(boolean live){
+        stop();
+        current=new Engine(this,live);
+        stage.addView(current.view,0);
+        current.tick();
+    }
+    void failure(String reason){
+        boolean fallback=current.live;
+        stop();
+        if(fallback)start(false);
+        else status("画面不可用",reason);
+    }
+    void status(String mode,String fps){ui.status(mode,fps);}
+    void stop(){
+        Engine e=current;
+        current=null;
+        if(e!=null){
+            e.dead=true;
+            e.rig.close();
+            e.view.onPause();
+            stage.removeView(e.view);
+            e.release();
+        }
+    }
+    protected void onPause(){
+        foreground=false;
+        stop();
+        super.onPause();
+    }
+    public void onBackPressed(){
+        if(!ui.dismissPanel())super.onBackPressed();
+    }
+}
