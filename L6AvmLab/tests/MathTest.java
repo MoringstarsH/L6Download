@@ -42,6 +42,28 @@ public final class MathTest {
                 assert Math.abs(uv[0]-x*.1)<.001 && Math.abs(uv[1]-y*.1)<.001;
             }
         }
+        double[] c={309,308,642,402,.116,-.0154,.0048,-.00148};
+        for(int id=0;id<4;id++)for(int mask=0;mask<128;mask++){
+            CameraTuningProfile extreme=base;
+            for(int a=0;a<7;a++)extreme=extreme.with(a,min(a)+((mask>>a)&1)*range(a));
+            ProjectionMath m=new ProjectionMath(id,1.39,true,extreme);
+            double[] r=new double[3];
+            float[] uv=new float[4];
+            for(int x=0;x<=10;x++)for(int y=0;y<=10;y++){
+                m.ray(x*.1,y*.1,r);
+                ProjectionMath.mainSample(c,r[0],r[1],r[2],uv);
+                assert uv[2]>0 && uv[2]<1 && uv[3]>0 && uv[3]<1;
+            }
+        }
+        System.out.println("PASS 61952 extreme UV samples");
+        last=0;
+        for(int i=-2000;i<=2000;i++){
+            double x=i/1000.,w=Feather.weight(x);
+            assert w>=last && w<=1 && Math.abs(w+Feather.weight(-x)-1)<1e-12;
+            last=w;
+        }
+        assert Feather.weight(0)==.5 && Feather.weight(-1)==0 && Feather.weight(1)==1;
+        System.out.println("PASS 4001 feather pairs, sum=1");
         System.out.println("PASS profiles, FOV, correction, axes, mirror, 1936 inverse projections");
     }
 }

@@ -22,10 +22,11 @@ final class Engine implements GLSurfaceView.Renderer {
   final GLSurfaceView view;
   final CameraRig rig;
   final String[] names={"left","right","front","back"};
+  Seams seams;
   ProjectionMath projection;
   CameraTuningProfile previous;
   final double[] xy=new double[2];
-  boolean live;volatile boolean dead;long begin=SystemClock.elapsedRealtime();
+  boolean live;volatile boolean dead;long begin=SystemClock.elapsedRealtime(),lastTick=begin;
   Surface[] surfaces=new Surface[4];SurfaceTexture[] st=new SurfaceTexture[4];
   AtomicBoolean[] dirty=new AtomicBoolean[4]; AtomicLongArray seen=new AtomicLongArray(4);
   AtomicIntegerArray counts=new AtomicIntegerArray(4);
@@ -107,7 +108,8 @@ final class Engine implements GLSurfaceView.Renderer {
     }
     float[] pt=grid[y*(nx+1)+x];
     pt[0]=(float)u;pt[1]=(float)v;
-    ProjectionMath.sample(c,X,Y,Z,pt);
+    if(wheel)ProjectionMath.sample(c,X,Y,Z,pt);
+    else ProjectionMath.mainSample(c,X,Y,Z,pt);
    }
    FloatBuffer out=flat[wheel?id:2];
    if(out==null)out=ByteBuffer.allocateDirect(nx*ny*96).order(ByteOrder.nativeOrder()).asFloatBuffer();
@@ -137,8 +139,9 @@ final class Engine implements GLSurfaceView.Renderer {
     long t=seen.get(i);
     if(t==0)ready=false;
     if((t==0&&elapsed>9000)||(live&&t>0&&now-t>1800)){fail("ID "+i+" 无帧或断流，已停止全部预览");return;}
-    fps+="  "+counts.getAndSet(i,0);
+    fps+="  "+Math.round(counts.getAndSet(i,0)*1000f/Math.max(1,now-lastTick));
    }
+   lastTick=now;
    host.status(!ready?"正在连接…":live?"四路实时":"离线样片 · 非实时",live?"左 / 右 / 前 / 后   "+fps+" FPS":"静态样片 · 无相机帧率");
    h.postDelayed(this::tick,1000);
   }
@@ -180,6 +183,7 @@ final class Engine implements GLSurfaceView.Renderer {
       Bitmap bmp=BitmapFactory.decodeStream(file);Canvas c=surfaces[i].lockCanvas(null);c.drawBitmap(bmp,null,new Rect(0,0,1280,800),null);surfaces[i].unlockCanvasAndPost(c);bmp.recycle();
      }
     }
+    seams=new Seams(this);
     if(live)h.post(()->rig.open(0));
    }catch(Exception x){fail(x.toString());}
   }
@@ -223,6 +227,7 @@ final class Engine implements GLSurfaceView.Renderer {
     int mw=Math.max(mid,(lower*11+14)/15),mh=Math.max(lower,(mid*15+10)/11);
     glEnable(GL_SCISSOR_TEST);glScissor(side+1,0,mid-2,lower);
     for(int i=0;i<4;i++)draw(i,mesh[i],(w-mw)/2,(lower-mh)/2,mw,mh);
+    seams.draw(frame.balance);
     if(show)overlay(marks[1],(w-mw)/2,(lower-mh)/2,mw,mh);
     glDisable(GL_SCISSOR_TEST);
     if(glGetError()!=GL_NO_ERROR)fail("GPU 绘制失败");

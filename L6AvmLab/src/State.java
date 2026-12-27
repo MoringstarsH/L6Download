@@ -32,9 +32,10 @@ final class State {
     void publish(){frame=new Snapshot(this);}
     static final class Snapshot {
         final int id;
-        final boolean flip,guides;
+        final boolean flip,guides,balance;
         final CameraTuningProfile profile;
         Snapshot(State s){
+            balance=s.prefs.getBoolean("balance",true);
             id=s.id; flip=s.flip; guides=s.guides; profile=s.profiles[id];
         }
     }

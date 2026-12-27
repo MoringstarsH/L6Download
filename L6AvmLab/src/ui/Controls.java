@@ -67,6 +67,7 @@ final class Controls extends FrameLayout {
         removeAllViews();panel=null;tuning=false;
         unit=Math.max(1,Math.min(w/13,h/17));
         int u=unit, edge=Math.round(h*.54f);
+        addView(new Vehicle(host));
         dial=new DirectionDial(this);place(dial,u/4,u/4,5*u/2,5*u/2);
         title=label("",WHITE);title.setBackground(box(DARK));
         place(title,w/2-u,u/5,2*u,u*4/5);
@@ -90,6 +91,8 @@ final class Controls extends FrameLayout {
             View side=new View(host);side.setOnClickListener(v->select(id));
             place(side,i==0?0:w*63/100,edge+u,w*37/100,h-edge-u);
         }
+        // Keep the video clear once the driver has finished switching views.
+        strip.animate().alpha(.72f).setStartDelay(3800).setDuration(450).start();
         status(mode,fps);refresh();
     }
     void status(String m,String f){
@@ -193,6 +196,7 @@ final class Controls extends FrameLayout {
         }
         toggle(col,"flip","默认后视镜像",true);
         toggle(col,"guides","默认静态参考线",true);
+        toggle(col,"balance","接缝亮度与白平衡",true);
         col.addView(label("静态线未经实车校准，仅作示意，不能用于测距。",AMBER),-1,unit);
         col.addView(label("镜头参数管理",BLUE),-1,unit);
         for(int id:ORDER){
@@ -205,7 +209,7 @@ final class Controls extends FrameLayout {
             for(int i=0;i<4;i++)state.save(i,CameraTuningProfile.defaults());
             state.prefs.edit().remove("preset").apply();refresh();settings();
         }),1);
-        col.addView(label("系统状态与诊断   ·   v0.5.0",BLUE),-1,unit);
+        col.addView(label("系统状态与诊断   ·   v0.6.0",BLUE),-1,unit);
         col.addView(diagnosis=label("",WHITE),-1,unit*3/2);status(mode,fps);
         cell(row(col,unit),button("重新连接四路相机",()->{host.asked=false;host.connect();}),1);
         col.addView(label("保留原厂倒车影像兜底，不修改系统。",AMBER),-1,unit);
@@ -213,7 +217,7 @@ final class Controls extends FrameLayout {
     void toggle(LinearLayout col,String key,String text,boolean def){
         boolean value=state.prefs.getBoolean(key,def);
         TextView b=button(text+(value?"   开":"   关"),()->{
-            state.prefs.edit().putBoolean(key,!value).apply();settings();
+            state.prefs.edit().putBoolean(key,!value).apply();refresh();settings();
         });
         b.setTextColor(value?BLUE:WHITE);cell(row(col,unit),b,1);
     }

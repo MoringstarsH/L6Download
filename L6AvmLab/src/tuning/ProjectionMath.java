@@ -23,10 +23,10 @@ public final class ProjectionMath {
     }
     static double clip(double x){return max(0,min(1,x));}
     // Blend toward a wider fisheye view, preserving monotonicity even at 120%.
-    // d(angle)/da = 1 + 0.8 * raw * cos(2a), always positive.
+    // d(angle)/da = 1 + 0.48 * raw * cos(2a), always positive.
     private double angle(double r){
         double a=atan(r);
-        return a+raw*.4*sin(2*a);
+        return a+raw*.24*sin(2*a);
     }
     public void ray(double u,double v,double[] out){
         double x=(2*u-1-ox)*mirror;
@@ -56,9 +56,28 @@ public final class ProjectionMath {
         out[1]=.5+.5*(oy+y/sy/sqrt(1+stretch*x*x));
         return true;
     }
+    // Smoothly compress the last few percent of a main-view sample instead of
+    // repeating an entire row or column outside the finite camera image.
+    static double edge(double x){
+        if(x<.055)return .001+.054*exp((x-.055)/.054);
+        if(x>.945)return 1-edge(1-x);
+        return x;
+    }
+    static void mainSample(double[] c,double X,double Y,double Z,float[] out){
+        double r=hypot(X,Y)+1e-12,t=atan2(r,Z);
+        // Do not extrapolate the calibration polynomial behind the lens.
+        if(t>1.42)t=1.42+.22*tanh((t-1.42)/.22);
+        double f=radial(c,t)/r;
+        out[2]=(float)edge((c[2]+.5+c[0]*X*f)/1280);
+        out[3]=(float)edge((c[3]+.5+c[1]*Y*f)/800);
+    }
+    static double radial(double[] c,double t){
+        double a=t*t;
+        return t*(1+a*(c[4]+a*(c[5]+a*(c[6]+a*c[7]))));
+    }
     static void sample(double[] c,double X,double Y,double Z,float[] out){
-        double r=hypot(X,Y)+1e-12,t=atan2(r,Z),a=t*t;
-        double f=t*(1+a*(c[4]+a*(c[5]+a*(c[6]+a*c[7]))))/r;
+        double r=hypot(X,Y)+1e-12,t=atan2(r,Z);
+        double f=radial(c,t)/r;
         out[2]=(float)clip((c[2]+.5+c[0]*X*f)/1280);
         out[3]=(float)clip((c[3]+.5+c[1]*Y*f)/800);
     }
